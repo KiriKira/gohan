@@ -1,0 +1,173 @@
+import type { Verdict } from "./verdict";
+
+export interface User {
+  id: number;
+  name: string;
+  username: string | null;
+  avatar_url: string | null;
+}
+
+export interface PlaceSummary {
+  id: string;
+  name: string;
+  address: string | null;
+  area: string | null;
+  genre: string | null;
+  lat: number;
+  lng: number;
+  google_url: string | null;
+  google_place_id: string | null;
+  google_rating: number | null;
+  google_count: number | null;
+  tabelog_url: string | null;
+  tabelog_rating: number | null;
+  tabelog_count: number | null;
+  ratings_updated_at: number | null;
+  created_by: number | null;
+  created_at: number;
+  counts: Record<Verdict, number>;
+  verdict: Verdict | null;
+  review_count: number;
+  cover: string | null;
+  last_activity: number;
+}
+
+export interface Photo {
+  id: string;
+  url: string;
+  width: number | null;
+  height: number | null;
+}
+
+export interface Review {
+  id: string;
+  verdict: Verdict;
+  body: string;
+  created_at: number;
+  updated_at: number;
+  user: User;
+  photos: Photo[];
+}
+
+export interface PlaceDetail extends PlaceSummary {
+  creator: User | null;
+  reviews: Review[];
+}
+
+export interface LinkInfo {
+  name?: string;
+  address?: string;
+  area?: string;
+  genre?: string;
+  lat?: number;
+  lng?: number;
+  google_url?: string;
+  google_place_id?: string;
+  google_rating?: number | null;
+  google_count?: number | null;
+  tabelog_url?: string;
+  tabelog_rating?: number | null;
+  tabelog_count?: number | null;
+  warnings: string[];
+  existing_id?: string | null;
+}
+
+export interface Candidate {
+  google_place_id: string;
+  name: string;
+  address?: string;
+  area?: string;
+  genre?: string;
+  lat?: number;
+  lng?: number;
+  google_url?: string;
+  google_rating: number | null;
+  google_count: number | null;
+}
+
+export class ApiError extends Error {
+  constructor(public status: number, message: string) {
+    super(message);
+  }
+}
+
+async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const init: RequestInit = { method, credentials: "same-origin", headers: {} };
+  if (body instanceof FormData) init.body = body;
+  else if (body !== undefined) {
+    init.body = JSON.stringify(body);
+    (init.headers as Record<string, string>)["content-type"] = "application/json";
+  }
+  const res = await fetch(path, init);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new ApiError(res.status, (data as { error?: string }).error ?? `请求失败 (${res.status})`);
+  return data as T;
+}
+
+export const api = {
+  me: () => req<{ user: User | null; features: { google: boolean; devLogin: boolean } }>("GET", "/api/me"),
+  places: () => req<{ places: PlaceSummary[] }>("GET", "/api/places"),
+  place: (id: string) => req<PlaceDetail>("GET", `/api/places/${id}`),
+  createPlace: (body: Record<string, unknown>) =>
+    req<{ place: PlaceDetail; created: boolean; warnings: string[] }>("POST", "/api/places", body),
+  updatePlace: (id: string, body: Record<string, unknown>) => req<PlaceDetail>("PATCH", `/api/places/${id}`, body),
+  deletePlace: (id: string) => req<{ ok: true }>("DELETE", `/api/places/${id}`),
+  refresh: (id: string) => req<PlaceDetail>("POST", `/api/places/${id}/refresh`),
+  resolve: (body: { google_url?: string; tabelog_url?: string }) => req<LinkInfo>("POST", "/api/resolve", body),
+  search: (q: string, near?: { lat: number; lng: number }) =>
+    req<{ results: Candidate[] }>(
+      "GET",
+      `/api/search?q=${encodeURIComponent(q)}${near ? `&lat=${near.lat}&lng=${near.lng}` : ""}`,
+    ),
+  review: (placeId: string, body: { verdict: Verdict; body: string; photo_ids: string[] }) =>
+    req<{ id: string; place: PlaceDetail }>("POST", `/api/places/${placeId}/reviews`, body),
+  updateReview: (id: string, body: { verdict?: Verdict; body?: string }) => req("PATCH", `/api/reviews/${id}`, body),
+  deleteReview: (id: string) => req("DELETE", `/api/reviews/${id}`),
+  uploadPhoto: (form: FormData) => req<{ id: string; url: string }>("POST", "/api/photos", form),
+  tokens: () =>
+    req<{ tokens: { id: string; name: string; created_at: number; last_used_at: number | null }[] }>("GET", "/api/tokens"),
+  createToken: (name: string) => req<{ id: string; token: string }>("POST", "/api/tokens", { name }),
+  deleteToken: (id: string) => req("DELETE", `/api/tokens/${id}`),
+  logout: () => req("POST", "/auth/logout"),
+};
+
+export function loginUrl() {
+  return `/auth/login?next=${encodeURIComponent(location.pathname + location.search)}`;
+}
+
+/** Downscale + re-encode on device: fast uploads, EXIF (incl. GPS) stripped. */
+export async function compressImage(file: File, maxEdge = 2048): Promise<{ blob: Blob; width: number; height: number }> {
+  try {
+    const bmp = await createImageBitmap(file, { imageOrientation: "from-image" });
+    const scale = Math.min(1, maxEdge / Math.max(bmp.width, bmp.height));
+    const width = Math.round(bmp.width * scale);
+    const height = Math.round(bmp.height * scale);
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    canvas.getContext("2d")!.drawImage(bmp, 0, 0, width, height);
+    bmp.close();
+    const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, "image/webp", 0.84));
+    if (blob && blob.type === "image/webp") return { blob, width, height };
+    const jpeg = await new Promise<Blob | null>((r) => canvas.toBlob(r, "image/jpeg", 0.86));
+    if (jpeg) return { blob: jpeg, width, height };
+  } catch {
+    /* fall through: upload original */
+  }
+  return { blob: file, width: 0, height: 0 };
+}
+
+export function timeAgo(ts: number) {
+  const s = Date.now() / 1000 - ts;
+  if (s < 60) return "刚刚";
+  if (s < 3600) return `${Math.floor(s / 60)} 分钟前`;
+  if (s < 86400) return `${Math.floor(s / 3600)} 小时前`;
+  if (s < 86400 * 30) return `${Math.floor(s / 86400)} 天前`;
+  const d = new Date(ts * 1000);
+  return `${d.getFullYear()}.${d.getMonth() + 1}.${d.getDate()}`;
+}
+
+export function fmtCount(n: number | null) {
+  if (n == null) return "";
+  return n >= 10000 ? `${(n / 10000).toFixed(1)}万` : n.toLocaleString();
+}

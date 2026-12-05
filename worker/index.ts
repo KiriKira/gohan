@@ -1,0 +1,159 @@
+import { Hono } from "hono";
+import type { AppEnv, Env } from "./env";
+import { auth, createApiToken, loadUser, requireUser } from "./auth";
+import { mcpHandler } from "./mcp";
+import { googleSearch, resolveLinks } from "./links";
+import {
+  createPlace,
+  createReview,
+  deletePlace,
+  deleteReview,
+  getPlace,
+  listPlaces,
+  refreshPlace,
+  refreshStaleRatings,
+  storePhoto,
+  updatePlace,
+  updateReview,
+} from "./service";
+import { HttpError, parseVerdict } from "./util";
+
+const app = new Hono<AppEnv>();
+
+app.onError((err, c) => {
+  if (err instanceof HttpError) return c.json({ error: err.message }, err.status as 400);
+  console.error(err);
+  return c.json({ error: "服务器出错了" }, 500);
+});
+
+app.use("*", loadUser);
+app.route("/auth", auth);
+app.all("/mcp", mcpHandler);
+
+// ---------- photos (served from R2) ----------
+app.get("/photos/*", async (c) => {
+  const key = decodeURIComponent(new URL(c.req.url).pathname.slice("/photos/".length));
+  const obj = await c.env.PHOTOS.get(key);
+  if (!obj) return c.notFound();
+  const headers = new Headers();
+  obj.writeHttpMetadata(headers);
+  headers.set("etag", obj.httpEtag);
+  headers.set("cache-control", "public, max-age=31536000, immutable");
+  return new Response(obj.body, { headers });
+});
+
+// ---------- API ----------
+const api = new Hono<AppEnv>();
+
+api.get("/me", (c) =>
+  c.json({
+    user: c.get("user"),
+    features: { google: !!c.env.GOOGLE_MAPS_API_KEY, devLogin: c.env.DEV_LOGIN === "1" },
+  }),
+);
+
+api.get("/places", async (c) => {
+  const places = await listPlaces(c.env, {
+    q: c.req.query("q") || undefined,
+    verdict: parseVerdict(c.req.query("verdict")) ?? undefined,
+  });
+  return c.json({ places }, 200, { "cache-control": "no-store" });
+});
+
+api.get("/places/:id", async (c) => c.json(await getPlace(c.env, c.req.param("id"))));
+
+api.post("/places", requireUser, async (c) => {
+  const body = await c.req.json();
+  const res = await createPlace(c.env, c.get("user")!, body);
+  return c.json(res, res.created ? 201 : 200);
+});
+
+api.patch("/places/:id", requireUser, async (c) =>
+  c.json(await updatePlace(c.env, c.get("user")!, c.req.param("id"), await c.req.json())),
+);
+
+api.delete("/places/:id", requireUser, async (c) => {
+  await deletePlace(c.env, c.get("user")!, c.req.param("id"));
+  return c.json({ ok: true });
+});
+
+api.post("/places/:id/refresh", requireUser, async (c) => {
+  await refreshPlace(c.env, c.req.param("id"), { strict: true });
+  return c.json(await getPlace(c.env, c.req.param("id")));
+});
+
+api.post("/places/:id/reviews", requireUser, async (c) => {
+  const id = await createReview(c.env, c.get("user")!, c.req.param("id"), await c.req.json());
+  return c.json({ id, place: await getPlace(c.env, c.req.param("id")) }, 201);
+});
+
+api.patch("/reviews/:id", requireUser, async (c) => {
+  await updateReview(c.env, c.get("user")!, c.req.param("id"), await c.req.json());
+  return c.json({ ok: true });
+});
+
+api.delete("/reviews/:id", requireUser, async (c) => {
+  await deleteReview(c.env, c.get("user")!, c.req.param("id"));
+  return c.json({ ok: true });
+});
+
+/** Preview a link before adding (name, coordinates, ratings). */
+api.post("/resolve", requireUser, async (c) => {
+  const { google_url, tabelog_url } = await c.req.json<{ google_url?: string; tabelog_url?: string }>();
+  const info = await resolveLinks(c.env, { google_url, tabelog_url });
+  const existing = await c.env.DB.prepare(
+    "SELECT id FROM places WHERE (google_place_id IS NOT NULL AND google_place_id = ?1) OR (tabelog_url IS NOT NULL AND tabelog_url = ?2)",
+  )
+    .bind(info.google_place_id ?? null, info.tabelog_url ?? null)
+    .first<{ id: string }>();
+  return c.json({ ...info, existing_id: existing?.id ?? null });
+});
+
+/** Google place search (only when an API key is configured). */
+api.get("/search", requireUser, async (c) => {
+  const q = c.req.query("q")?.trim();
+  if (!q) return c.json({ results: [] });
+  const lat = Number(c.req.query("lat"));
+  const lng = Number(c.req.query("lng"));
+  const near = Number.isFinite(lat) && Number.isFinite(lng) && c.req.query("lat") ? { lat, lng, radius: 3000 } : undefined;
+  return c.json({ results: await googleSearch(c.env, q, near, 6) });
+});
+
+api.post("/photos", requireUser, async (c) => {
+  const form = await c.req.formData();
+  const file = form.get("file");
+  if (!file || typeof file === "string") throw new HttpError(400, "缺少文件");
+  const width = Number(form.get("width")) || undefined;
+  const height = Number(form.get("height")) || undefined;
+  return c.json(await storePhoto(c.env, c.get("user")!, await file.arrayBuffer(), file.type, { width, height }), 201);
+});
+
+// Personal access tokens for MCP
+api.get("/tokens", requireUser, async (c) => {
+  const { results } = await c.env.DB.prepare(
+    "SELECT id, name, created_at, last_used_at FROM api_tokens WHERE user_id = ?1 ORDER BY created_at DESC",
+  )
+    .bind(c.get("user")!.id)
+    .all();
+  return c.json({ tokens: results });
+});
+
+api.post("/tokens", requireUser, async (c) => {
+  const { name } = await c.req.json<{ name?: string }>().catch(() => ({ name: undefined }));
+  return c.json(await createApiToken(c.env, c.get("user")!.id, (name ?? "").trim().slice(0, 60) || "MCP"), 201);
+});
+
+api.delete("/tokens/:id", requireUser, async (c) => {
+  await c.env.DB.prepare("DELETE FROM api_tokens WHERE id = ?1 AND user_id = ?2").bind(c.req.param("id"), c.get("user")!.id).run();
+  return c.json({ ok: true });
+});
+
+app.route("/api", api);
+app.all("/api/*", (c) => c.json({ error: "Not found" }, 404));
+
+export default {
+  fetch: app.fetch,
+  async scheduled(_event, env, ctx) {
+    ctx.waitUntil(refreshStaleRatings(env));
+  },
+} satisfies ExportedHandler<Env>;

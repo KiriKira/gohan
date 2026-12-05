@@ -1,0 +1,274 @@
+import { useEffect, useState } from "react";
+import { api, loginUrl, timeAgo, type PlaceDetail, type User } from "../api";
+import { navigate } from "../router";
+import { Avatar, ExternalRatings, VerdictBar, VerdictPill } from "./Ratings";
+import { Lightbox } from "./Lightbox";
+
+interface Props {
+  id: string;
+  me: User | null;
+  version: number;
+  onChanged(): void;
+  toast(msg: string): void;
+  onLoaded(p: PlaceDetail): void;
+}
+
+export function PlacePanel({ id, me, version, onChanged, toast, onLoaded }: Props) {
+  const [place, setPlace] = useState<PlaceDetail | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [lb, setLb] = useState<{ photos: string[]; i: number } | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let live = true;
+    setError(null);
+    api
+      .place(id)
+      .then((p) => {
+        if (!live) return;
+        setPlace(p);
+        onLoaded(p);
+      })
+      .catch((e) => live && setError(e.message));
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id, version]);
+
+  if (error)
+    return (
+      <div className="empty">
+        <div className="empty-emoji">🤔</div>
+        <p>{error}</p>
+        <button className="btn" onClick={() => navigate("/")}>
+          返回
+        </button>
+      </div>
+    );
+  if (!place || place.id !== id) return <PanelSkeleton />;
+
+  const allPhotos = place.reviews.flatMap((r) => r.photos.map((p) => p.url));
+  const mine = me ? place.reviews.find((r) => r.user.id === me.id) : undefined;
+
+  const refresh = async () => {
+    setBusy(true);
+    try {
+      setPlace(await api.refresh(place.id));
+      onChanged();
+      toast("评分已更新");
+    } catch (e) {
+      toast((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const share = async () => {
+    const url = `${location.origin}/p/${place.id}`;
+    if (navigator.share) await navigator.share({ title: place.name, url }).catch(() => {});
+    else {
+      await navigator.clipboard.writeText(url);
+      toast("链接已复制");
+    }
+  };
+
+  const directions = place.google_url ?? `https://www.google.com/maps/search/?api=1&query=${place.lat},${place.lng}`;
+
+  return (
+    <div className="detail">
+      <div className="detail-top">
+        <button className="icon-btn" onClick={() => navigate("/")} aria-label="返回">
+          ←
+        </button>
+        <div className="grow" />
+        <button className="icon-btn" onClick={share} aria-label="分享" title="分享">
+          ⤴
+        </button>
+        {me && (
+          <button className="icon-btn" onClick={() => setEditing((x) => !x)} aria-label="编辑" title="编辑">
+            ✎
+          </button>
+        )}
+      </div>
+
+      {allPhotos.length > 0 && (
+        <div className="strip">
+          {allPhotos.map((u, i) => (
+            <button key={u} onClick={() => setLb({ photos: allPhotos, i })}>
+              <img src={u} alt="" loading="lazy" />
+            </button>
+          ))}
+        </div>
+      )}
+
+      <header className="detail-head">
+        <h1>{place.name}</h1>
+        <div className="muted">
+          {[place.genre, place.area].filter(Boolean).join(" · ")}
+        </div>
+        {place.address && <div className="addr">{place.address}</div>}
+      </header>
+
+      {editing && me ? (
+        <EditPlace
+          place={place}
+          onDone={(p) => {
+            setEditing(false);
+            if (p) {
+              setPlace(p);
+              onChanged();
+              toast("已保存");
+            }
+          }}
+          toast={toast}
+        />
+      ) : (
+        <>
+          <ExternalRatings place={place} />
+          <div className="detail-actions">
+            <a className="btn" href={directions} target="_blank" rel="noreferrer">
+              🧭 导航
+            </a>
+            {(place.google_place_id || place.tabelog_url) && me && (
+              <button className="btn" onClick={refresh} disabled={busy}>
+                {busy ? "更新中…" : "↻ 刷新评分"}
+              </button>
+            )}
+            {place.ratings_updated_at && <span className="muted small">评分更新于 {timeAgo(place.ratings_updated_at)}</span>}
+          </div>
+        </>
+      )}
+
+      <section className="friends">
+        <div className="section-head">
+          <h2>朋友们怎么说</h2>
+          {place.verdict && <VerdictPill verdict={place.verdict} />}
+        </div>
+        <VerdictBar counts={place.counts} />
+
+        {me ? (
+          <button className="btn primary block" onClick={() => navigate(`/p/${place.id}/review`)}>
+            {mine ? "再记一次" : "✍️ 写点评"}
+          </button>
+        ) : (
+          <a className="btn tg block" href={loginUrl()}>
+            用 Telegram 登录后点评
+          </a>
+        )}
+
+        {place.reviews.length === 0 && <p className="muted center pad">还没有人点评，来当第一个吧</p>}
+        <ul className="reviews">
+          {place.reviews.map((r) => {
+            const photos = r.photos.map((p) => p.url);
+            return (
+              <li key={r.id} className="review">
+                <div className="review-head">
+                  <Avatar user={r.user} size={34} />
+                  <div className="grow">
+                    <div className="review-name">{r.user.name}</div>
+                    <div className="muted small">{timeAgo(r.created_at)}</div>
+                  </div>
+                  <VerdictPill verdict={r.verdict} size="sm" />
+                </div>
+                {r.body && <p className="review-body">{r.body}</p>}
+                {photos.length > 0 && (
+                  <div className={`review-photos n${Math.min(photos.length, 4)}`}>
+                    {photos.slice(0, 4).map((u, i) => (
+                      <button key={u} onClick={() => setLb({ photos, i })}>
+                        <img src={u} alt="" loading="lazy" />
+                        {i === 3 && photos.length > 4 && <span className="more">+{photos.length - 4}</span>}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {me?.id === r.user.id && (
+                  <button
+                    className="link danger small"
+                    onClick={async () => {
+                      if (!confirm("删除这条点评？")) return;
+                      await api.deleteReview(r.id);
+                      setPlace(await api.place(place.id));
+                      onChanged();
+                    }}
+                  >
+                    删除
+                  </button>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      </section>
+      {place.creator && (
+        <p className="muted small center pad">
+          由 {place.creator.name} 添加于 {timeAgo(place.created_at)}
+        </p>
+      )}
+      {lb && <Lightbox photos={lb.photos} start={lb.i} onClose={() => setLb(null)} />}
+    </div>
+  );
+}
+
+function EditPlace({ place, onDone, toast }: { place: PlaceDetail; onDone(p?: PlaceDetail): void; toast(m: string): void }) {
+  const [f, setF] = useState({
+    name: place.name,
+    genre: place.genre ?? "",
+    area: place.area ?? "",
+    address: place.address ?? "",
+    google_url: place.google_url ?? "",
+    tabelog_url: place.tabelog_url ?? "",
+  });
+  const [busy, setBusy] = useState(false);
+  const field = (k: keyof typeof f, label: string, ph = "") => (
+    <label className="field">
+      <span>{label}</span>
+      <input value={f[k]} placeholder={ph} onChange={(e) => setF({ ...f, [k]: e.target.value })} />
+    </label>
+  );
+  return (
+    <form
+      className="edit"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        setBusy(true);
+        try {
+          onDone(await api.updatePlace(place.id, f));
+        } catch (err) {
+          toast((err as Error).message);
+        } finally {
+          setBusy(false);
+        }
+      }}
+    >
+      {field("name", "店名")}
+      <div className="row2">
+        {field("genre", "类型", "ラーメン")}
+        {field("area", "地区", "渋谷区")}
+      </div>
+      {field("address", "地址")}
+      {field("google_url", "Google Maps 链接", "https://maps.app.goo.gl/…")}
+      {field("tabelog_url", "食べログ 链接", "https://tabelog.com/…")}
+      <div className="row-end">
+        <button type="button" className="btn ghost" onClick={() => onDone()}>
+          取消
+        </button>
+        <button className="btn primary" disabled={busy}>
+          {busy ? "保存中…" : "保存"}
+        </button>
+      </div>
+    </form>
+  );
+}
+
+export function PanelSkeleton() {
+  return (
+    <div className="skeleton">
+      <div className="sk sk-img" />
+      <div className="sk sk-title" />
+      <div className="sk sk-line" />
+      <div className="sk sk-line short" />
+    </div>
+  );
+}

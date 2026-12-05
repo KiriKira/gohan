@@ -1,0 +1,117 @@
+import { useEffect, useState } from "react";
+import { api, timeAgo, type User } from "../api";
+import { navigate } from "../router";
+import { Avatar } from "./Ratings";
+
+type Token = { id: string; name: string; created_at: number; last_used_at: number | null };
+
+export function Settings({ me, onLogout, toast }: { me: User; onLogout(): void; toast(m: string): void }) {
+  const [tokens, setTokens] = useState<Token[]>([]);
+  const [fresh, setFresh] = useState<string | null>(null);
+  const [name, setName] = useState("");
+  const load = () => api.tokens().then((r) => setTokens(r.tokens));
+  useEffect(() => {
+    load();
+  }, []);
+
+  const endpoint = `${location.origin}/mcp`;
+  const tokenText = fresh ?? "<你的 token>";
+  const cli = `claude mcp add --transport http gohan ${endpoint} \\\n  --header "Authorization: Bearer ${tokenText}"`;
+  const json = JSON.stringify(
+    { mcpServers: { gohan: { type: "http", url: endpoint, headers: { Authorization: `Bearer ${tokenText}` } } } },
+    null,
+    2,
+  );
+  const copy = async (s: string) => {
+    await navigator.clipboard.writeText(s);
+    toast("已复制");
+  };
+
+  return (
+    <div className="settings">
+      <div className="detail-top">
+        <button className="icon-btn" onClick={() => navigate("/")} aria-label="返回">
+          ←
+        </button>
+        <h2 className="grow">设置</h2>
+      </div>
+
+      <div className="me-card">
+        <Avatar user={me} size={48} />
+        <div className="grow">
+          <div className="name">{me.name}</div>
+          {me.username && <div className="muted small">@{me.username}</div>}
+        </div>
+        <button className="btn ghost" onClick={onLogout}>
+          退出登录
+        </button>
+      </div>
+
+      <section>
+        <h3>MCP 接入</h3>
+        <p className="muted small">
+          生成一个令牌，就可以让 Claude 等 AI 助手帮你搜店、加店、写点评（包括带图）。令牌等同于你的账号，别外传。
+        </p>
+        <form
+          className="token-new"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            const r = await api.createToken(name || "MCP");
+            setFresh(r.token);
+            setName("");
+            load();
+          }}
+        >
+          <input placeholder="备注，例如 Claude Desktop" value={name} onChange={(e) => setName(e.target.value)} />
+          <button className="btn primary">生成令牌</button>
+        </form>
+        {fresh && (
+          <div className="fresh">
+            <div className="small">新令牌只显示这一次：</div>
+            <code onClick={() => copy(fresh)}>{fresh}</code>
+          </div>
+        )}
+        <div className="snippet">
+          <div className="snippet-head">
+            <span>Claude Code</span>
+            <button className="link small" onClick={() => copy(cli.replace("\\\n  ", ""))}>
+              复制
+            </button>
+          </div>
+          <pre>{cli}</pre>
+        </div>
+        <div className="snippet">
+          <div className="snippet-head">
+            <span>其他客户端（JSON）</span>
+            <button className="link small" onClick={() => copy(json)}>
+              复制
+            </button>
+          </div>
+          <pre>{json}</pre>
+        </div>
+        <ul className="tokens">
+          {tokens.map((t) => (
+            <li key={t.id}>
+              <div className="grow">
+                <div>{t.name}</div>
+                <div className="muted small">
+                  创建于 {timeAgo(t.created_at)} · {t.last_used_at ? `上次使用 ${timeAgo(t.last_used_at)}` : "从未使用"}
+                </div>
+              </div>
+              <button
+                className="link danger small"
+                onClick={async () => {
+                  if (!confirm(`吊销「${t.name}」？`)) return;
+                  await api.deleteToken(t.id);
+                  load();
+                }}
+              >
+                吊销
+              </button>
+            </li>
+          ))}
+        </ul>
+      </section>
+    </div>
+  );
+}

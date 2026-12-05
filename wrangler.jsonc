@@ -1,0 +1,37 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "gohan",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true },
+  "assets": {
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/auth/*", "/mcp", "/mcp/*", "/photos/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "gohan",
+      // Replace with the id printed by `wrangler d1 create gohan`
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "r2_buckets": [{ "binding": "PHOTOS", "bucket_name": "gohan-photos" }],
+  "triggers": {
+    // Refresh Google / Tabelog ratings once a day (04:17 JST)
+    "crons": ["17 19 * * *"]
+  },
+  "vars": {
+    // Your bot's numeric id (the part before ":" in the bot token)
+    "TELEGRAM_CLIENT_ID": "",
+    // Optional: comma separated Telegram user ids allowed to log in. Empty = anyone.
+    "ALLOWED_TELEGRAM_IDS": "",
+    // Set to "1" only for local development: enables /auth/dev fake login
+    "DEV_LOGIN": ""
+  }
+  // Secrets (wrangler secret put …):
+  //   TELEGRAM_CLIENT_SECRET   – from BotFather › Bot Settings › Web Login
+  //   GOOGLE_MAPS_API_KEY      – Places API (New) key, for Google ratings & search
+}

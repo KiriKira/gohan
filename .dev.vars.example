@@ -1,0 +1,4 @@
+# Copy to .dev.vars for local development
+TELEGRAM_CLIENT_SECRET=
+GOOGLE_MAPS_API_KEY=
+DEV_LOGIN=1
