@@ -6,7 +6,8 @@ import { normalizeCity, parseJpAddress } from "../shared/jp";
  *  - Google: needs GOOGLE_MAPS_API_KEY (Places API "New") for rating; without it we still
  *    extract name & coordinates from the URL itself.
  *  - Tabelog: parsed from the restaurant page (JSON-LD + markup fallbacks), loaded through
- *    Browser Run because Tabelog refuses plain fetches from Cloudflare.
+ *    Browser Run because Tabelog refuses plain fetches from Cloudflare. A Google link alone is
+ *    matched to its Tabelog page through Tabelog's keyword search.
  */
 
 export interface LinkInfo {
@@ -24,6 +25,8 @@ export interface LinkInfo {
   tabelog_url?: string;
   tabelog_rating?: number | null;
   tabelog_count?: number | null;
+  /** Google link without a Tabelog link: same-name shops found on Tabelog when no single one fits */
+  tabelog_candidates?: TabelogCandidate[];
   warnings: string[];
 }
 
@@ -65,34 +68,71 @@ function isMapsUrl(u: URL) {
   return h.startsWith("maps.google.") || (isGoogleHost(h) && (u.pathname.startsWith("/maps") || u.searchParams.has("cid")));
 }
 
+const NAV_HEADERS = {
+  "user-agent": BROWSER_UA,
+  accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+  "accept-language": "ja,en;q=0.8",
+  // Without these Google answers a short link with an HTML page instead of the 302
+  "sec-fetch-dest": "document",
+  "sec-fetch-mode": "navigate",
+  "sec-fetch-site": "none",
+  "sec-fetch-user": "?1",
+  "upgrade-insecure-requests": "1",
+};
+
+function mapsUrlIn(text: string): string | undefined {
+  const t = text.replace(/\\\//g, "/").replace(/\\u0026|&amp;/g, "&").replace(/\\u003d/g, "=");
+  return t.match(/https:\/\/(?:www\.google\.[a-z.]+\/maps\/(?:place|search)|maps\.google\.[a-z.]+\/maps\?)[^"'<>\s\\]*/)?.[0];
+}
+
 /**
  * Follows a share link (maps.app.goo.gl/…) only until it reaches a Google Maps URL. Loading the
  * Maps page itself from a Worker lands on consent.google.com or /sorry/, which carries nothing.
+ * When Google will not redirect a Worker at all, a real browser (Browser Run) does it.
  */
-export async function expandRedirects(url: string): Promise<string> {
+export async function expandRedirects(url: string, env?: Env): Promise<string> {
+  const start = new URL(url);
+  if (!SHORT_HOSTS.has(start.hostname.toLowerCase())) return unwrapConsent(url);
+  const cached = await cacheGet<string>(`expand:${url}`);
+  if (cached) return cached;
   let current = url;
   for (let i = 0; i < 6; i++) {
+    current = unwrapConsent(current);
     const u = new URL(current);
-    const h = u.hostname.toLowerCase();
-    // Consent / bot-check pages keep the real target in ?continue=
-    if (h.startsWith("consent.") || u.pathname.startsWith("/sorry")) {
-      const next = u.searchParams.get("continue");
-      if (!next) break;
-      current = next;
-      continue;
-    }
-    if (isMapsUrl(u) || !SHORT_HOSTS.has(h)) break;
-    const res = await fetch(current, { redirect: "manual", headers: { "user-agent": BROWSER_UA } });
+    if (isMapsUrl(u) || !SHORT_HOSTS.has(u.hostname.toLowerCase())) break;
+    const res = await fetch(current, { redirect: "manual", headers: NAV_HEADERS });
     const loc = res.headers.get("location");
     if (res.status >= 300 && res.status < 400 && loc) {
+      await res.body?.cancel();
       current = new URL(loc, current).toString();
       continue;
     }
-    // Some share pages answer 200 with the target in a meta refresh / canonical link
-    const html = await res.text();
-    const m = html.match(/https:\/\/(?:www\.google\.[a-z.]+\/maps|maps\.google\.[a-z.]+)[^"'<>\s]*/);
-    if (m) current = m[0].replace(/&amp;/g, "&").replace(/\\u0026/g, "&");
+    // Some share pages answer 200 with the target inside the page
+    const found = mapsUrlIn(await res.text());
+    if (found) current = found;
+    else console.warn("short link not redirected", res.status, current);
     break;
+  }
+  if (env && SHORT_HOSTS.has(new URL(current).hostname.toLowerCase())) {
+    const page = await browserContent(env, current, BROWSER_DAILY_MS, ["document"]).catch((e) => {
+      console.warn("browser expand", e);
+      return null;
+    });
+    if (page?.finalUrl) current = unwrapConsent(page.finalUrl);
+  }
+  if (current !== url) await cachePut(`expand:${url}`, current, 7 * 86400);
+  return current;
+}
+
+/** Consent / bot-check pages keep the real target in ?continue= */
+function unwrapConsent(url: string): string {
+  let current = url;
+  for (let i = 0; i < 3; i++) {
+    const u = new URL(current);
+    if (!(u.hostname.toLowerCase().startsWith("consent.") || u.pathname.startsWith("/sorry"))) break;
+    const next = u.searchParams.get("continue");
+    if (!next) break;
+    current = next;
   }
   return current;
 }
@@ -240,7 +280,7 @@ export async function googleSearch(
 }
 
 async function resolveGoogle(env: Env, raw: string, info: LinkInfo, knownPlaceId?: string) {
-  const expanded = knownPlaceId ? raw : await expandRedirects(raw.trim());
+  const expanded = knownPlaceId ? raw : await expandRedirects(raw.trim(), env);
   const parsed = parseGoogleUrl(expanded);
   if (knownPlaceId) parsed.placeId = knownPlaceId;
   info.google_url = raw.trim();
@@ -381,13 +421,46 @@ export function parseTabelogHtml(html: string): TabelogData {
   return out;
 }
 
+// ---------- small shared cache (Cache API, per data centre) ----------
+
+const CACHE_ORIGIN = "https://cache.gohan.internal/";
+const cache = () => caches.open("gohan");
+
+async function cacheGet<T>(key: string): Promise<T | null> {
+  try {
+    const hit = await (await cache()).match(CACHE_ORIGIN + encodeURIComponent(key));
+    return hit ? ((await hit.json()) as T) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function cachePut(key: string, value: unknown, ttlSeconds: number) {
+  try {
+    await (await cache()).put(
+      CACHE_ORIGIN + encodeURIComponent(key),
+      new Response(JSON.stringify(value), {
+        headers: { "content-type": "application/json", "cache-control": `max-age=${ttlSeconds}` },
+      }),
+    );
+  } catch (e) {
+    console.warn("cache put", e);
+  }
+}
+
+// ---------- Browser Run ----------
 /*
- * Tabelog answers 403 to plain fetches from Cloudflare's network, so the page is loaded through
+ * Tabelog answers 403 to plain fetches from Cloudflare's network, so its pages are loaded through
  * Browser Run (the BROWSER binding) with JavaScript and sub-resources off: ~2 s of browser time.
- * The free plan allows 10 browser minutes a day; we track usage in `settings` and stop early.
+ * Workers Free allows 10 browser minutes a day and one quick action every 10 seconds: usage is
+ * tracked in `settings` (stopping at 8 minutes) and calls are spaced out / retried once on 429.
  */
 const BROWSER_DAILY_MS = 8 * 60_000;
 const BROWSER_CRON_MS = 4 * 60_000;
+const BROWSER_GAP_MS = 10_500;
+let lastBrowserCall = 0;
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 async function browserUsed(env: Env): Promise<number> {
   const row = await env.DB.prepare("SELECT value FROM settings WHERE key = 'browser_ms'").first<{ value: string }>();
@@ -407,52 +480,198 @@ async function addBrowserUse(env: Env, ms: number) {
     .run();
 }
 
-async function browserFetch(env: Env, url: string, budgetMs: number): Promise<string | null> {
+async function browserContent(
+  env: Env,
+  url: string,
+  budgetMs: number,
+  allow?: BrowserRunResourceType[],
+): Promise<{ html: string; finalUrl?: string } | null> {
   if (!env.BROWSER) return null;
   if ((await browserUsed(env)) >= budgetMs) {
     console.warn("browser budget used up for today");
     return null;
   }
-  const res = await env.BROWSER.quickAction("content", {
-    url,
-    setJavaScriptEnabled: false,
-    rejectResourceTypes: ["image", "stylesheet", "font", "media", "script"],
-    gotoOptions: { waitUntil: "domcontentloaded", timeout: 20_000 },
-    userAgent: BROWSER_UA,
-    setExtraHTTPHeaders: { "accept-language": "ja,en;q=0.8" },
-  });
-  const used = Number(res.headers.get("x-browser-ms-used"));
-  if (used > 0) await addBrowserUse(env, used);
-  if (!res.ok) {
-    console.warn("browser", res.status, (await res.text()).slice(0, 300));
-    return null;
+  const resources = allow
+    ? { allowResourceTypes: allow }
+    : { rejectResourceTypes: ["image", "stylesheet", "font", "media", "script"] as BrowserRunResourceType[] };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const wait = lastBrowserCall + BROWSER_GAP_MS - Date.now();
+    if (wait > 0) await sleep(wait);
+    lastBrowserCall = Date.now();
+    const res = await env.BROWSER.quickAction("content", {
+      url,
+      setJavaScriptEnabled: false,
+      ...resources,
+      gotoOptions: { waitUntil: "domcontentloaded", timeout: 20_000 },
+      userAgent: BROWSER_UA,
+      setExtraHTTPHeaders: { "accept-language": "ja,en;q=0.8" },
+    });
+    const used = Number(res.headers.get("x-browser-ms-used"));
+    if (used > 0) await addBrowserUse(env, used);
+    if (res.status === 429 && attempt === 0) {
+      await res.body?.cancel();
+      lastBrowserCall = Date.now();
+      continue;
+    }
+    if (!res.ok) {
+      console.warn("browser", res.status, (await res.text()).slice(0, 300));
+      return null;
+    }
+    const data = (await res.json()) as { success: boolean; result?: string; meta?: { finalUrl?: string } };
+    return data.success && data.result ? { html: data.result, finalUrl: data.meta?.finalUrl } : null;
   }
-  const data = (await res.json()) as { success: boolean; result?: string };
-  return data.success && data.result ? data.result : null;
+  return null;
 }
 
-export async function fetchTabelog(env: Env, url: string, opts: { cron?: boolean } = {}): Promise<TabelogData | null> {
+/** Loads a Tabelog page: plain fetch first (in case it works again), then Browser Run. */
+async function tabelogHtml(env: Env, url: string, cron = false): Promise<string | null> {
   const res = await fetch(url, {
-    headers: {
-      "user-agent": BROWSER_UA,
-      "accept-language": "ja,en;q=0.8",
-      accept: "text/html,application/xhtml+xml",
-    },
+    headers: { "user-agent": BROWSER_UA, "accept-language": "ja,en;q=0.8", accept: "text/html,application/xhtml+xml" },
     cf: { cacheTtl: 3600 },
   } as RequestInit);
-  if (res.ok) return parseTabelogHtml(await res.text());
+  if (res.ok) return res.text();
   await res.body?.cancel();
-  const html = await browserFetch(env, url, opts.cron ? BROWSER_CRON_MS : BROWSER_DAILY_MS).catch((e) => {
+  const page = await browserContent(env, url, cron ? BROWSER_CRON_MS : BROWSER_DAILY_MS).catch((e) => {
     console.warn("browser", e);
     return null;
   });
-  if (!html) {
-    console.warn("tabelog", res.status, env.BROWSER ? "browser failed" : "no BROWSER binding", url);
-    return null;
-  }
+  if (!page) console.warn("tabelog", res.status, env.BROWSER ? "browser failed" : "no BROWSER binding", url);
+  return page?.html ?? null;
+}
+
+const TABELOG_TTL = 6 * 3600;
+
+export async function fetchTabelog(env: Env, url: string, opts: { cron?: boolean } = {}): Promise<TabelogData | null> {
+  const cached = await cacheGet<TabelogData & { lite?: boolean }>(`tabelog:${url}`);
+  if (cached && !cached.lite) return cached;
+  const html = await tabelogHtml(env, url, opts.cron);
+  if (!html) return cached; // a search-result snapshot is better than nothing
   const t = parseTabelogHtml(html);
   // A captcha / error page parses to nothing: treat it as a failure, not as "no rating"
-  return t.name || t.rating !== null ? t : null;
+  if (!t.name && t.rating === null) return cached;
+  await cachePut(`tabelog:${url}`, t, TABELOG_TTL);
+  return t;
+}
+
+// ---------- Tabelog search (Google link → matching Tabelog page) ----------
+
+export interface TabelogCandidate {
+  tabelog_url: string;
+  name: string;
+  /** "[東京] 上野御徒町駅 26m" */
+  station?: string;
+  prefecture?: string;
+  genre?: string;
+  tabelog_rating: number | null;
+  tabelog_count: number | null;
+}
+
+export function parseTabelogList(html: string): TabelogCandidate[] {
+  const out: TabelogCandidate[] = [];
+  const seen = new Set<string>();
+  const parts = html.split(/class="list-rst__rst-name-target/).slice(1);
+  for (const part of parts) {
+    const head = part.match(/href="([^"]+)"[^>]*>([^<]+)</);
+    const url = head ? normalizeTabelog(head[1]) : null;
+    if (!head || !url || seen.has(url)) continue;
+    seen.add(url);
+    const ag = part.match(/list-rst__area-genre[^>]*>([^<]*)</)?.[1].replace(/\s+/g, " ").trim() ?? "";
+    const [where, genre] = ag.split(/\s*\/\s*/, 2);
+    const r = Number(part.match(/list-rst__rating-val[^>]*>\s*([\d.]+)\s*</)?.[1]);
+    const n = Number(part.match(/cpy-review-count[^>]*>\s*([\d,]+)/)?.[1]?.replace(/,/g, ""));
+    out.push({
+      tabelog_url: url,
+      name: decodeEntities(head[2]).trim(),
+      station: where?.replace(/^\[[^\]]*\]\s*/, "") || undefined,
+      prefecture: where?.match(/^\[([^\]]+)\]/)?.[1],
+      genre: genre || undefined,
+      tabelog_rating: r > 0 ? r : null,
+      tabelog_count: n > 0 ? n : null,
+    });
+  }
+  return out;
+}
+
+const normName = (s: string) =>
+  s
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[\s・'’"“”.,，。、()（）「」【】\[\]\-‐_/&＆!！?？]/g, "");
+
+/**
+ * Picks the Tabelog shop that is the Google place. Names must contain one another; for chains
+ * (several branches match) the town / ward from the Google address decides, e.g. 台東区上野 →
+ * "上野広小路店" near "上野御徒町駅". Returns the remaining candidates when it can't tell.
+ */
+export function pickTabelog(
+  cands: TabelogCandidate[],
+  place: { name: string; address?: string; prefecture?: string; area?: string },
+): { match?: TabelogCandidate; candidates: TabelogCandidate[] } {
+  const g = normName(place.name);
+  if (g.length < 2) return { candidates: [] };
+  const pref = place.prefecture?.replace(/[都府県]$/, "");
+  const named = cands.filter((c) => {
+    const t = normName(c.name);
+    if (t.length < 2 || !(t.includes(g) || g.includes(t))) return false;
+    return !pref || !c.prefecture || pref.startsWith(c.prefecture) || c.prefecture.startsWith(pref);
+  });
+  if (named.length <= 1) return { match: named[0], candidates: [] };
+  const addr = (place.address ?? "").normalize("NFKC");
+  const city = place.area ?? parseJpAddress(addr).city;
+  const afterCity = city && addr.includes(city) ? addr.slice(addr.indexOf(city) + city.length) : "";
+  const town = afterCity.match(/^([^\d\s０-９丁番-]{2,})/)?.[1]?.replace(/[町村]$/, "");
+  const ward = city?.replace(/[区市町村]$/, "");
+  const score = (c: TabelogCandidate) => {
+    const text = (c.name + " " + (c.station ?? "")).normalize("NFKC");
+    return (normName(c.name) === g ? 5 : 0) + (town && text.includes(town) ? 3 : 0) + (ward && ward.length > 1 && text.includes(ward) ? 1 : 0);
+  };
+  const ranked = named.map((c) => ({ c, s: score(c) })).sort((a, b) => b.s - a.s);
+  if (ranked[0].s > 0 && ranked[0].s > ranked[1].s) return { match: ranked[0].c, candidates: [] };
+  return { candidates: ranked.slice(0, 6).map((r) => r.c) };
+}
+
+export async function searchTabelog(env: Env, name: string): Promise<TabelogCandidate[] | null> {
+  const key = `tabelog-search:${normName(name)}`;
+  const cached = await cacheGet<TabelogCandidate[]>(key);
+  if (cached) return cached;
+  const kw = encodeURIComponent(name.normalize("NFKC").trim());
+  const html = await tabelogHtml(env, `https://tabelog.com/rstLst/?vs=1&sa=&sk=${kw}&sw=${kw}`);
+  if (!html) return null;
+  const list = parseTabelogList(html);
+  await cachePut(key, list, TABELOG_TTL);
+  // The list already has rating and count: picking one later needs no second page load
+  for (const c of list) {
+    await cachePut(
+      `tabelog:${c.tabelog_url}`,
+      { name: c.name, genre: c.genre, rating: c.tabelog_rating, count: c.tabelog_count, lite: true },
+      TABELOG_TTL,
+    );
+  }
+  return list;
+}
+
+async function autoTabelog(env: Env, info: LinkInfo) {
+  if (!info.name || !env.BROWSER) return;
+  const list = await searchTabelog(env, info.name).catch((e) => {
+    console.warn("tabelog search", e);
+    return null;
+  });
+  if (!list) return;
+  const { match, candidates } = pickTabelog(list, {
+    name: info.name,
+    address: info.address,
+    prefecture: info.prefecture,
+    area: info.area,
+  });
+  if (match) {
+    info.tabelog_url = match.tabelog_url;
+    info.tabelog_rating = match.tabelog_rating;
+    info.tabelog_count = match.tabelog_count;
+    info.genre ??= match.genre;
+  } else if (candidates.length) {
+    info.tabelog_candidates = candidates;
+    info.warnings.push(`食べログ 上有 ${candidates.length} 家同名店，选一个关联吧`);
+  }
 }
 
 async function resolveTabelog(env: Env, raw: string, info: LinkInfo) {
@@ -463,7 +682,7 @@ async function resolveTabelog(env: Env, raw: string, info: LinkInfo) {
   }
   info.tabelog_url = url;
   const t = await fetchTabelog(env, url);
-  if (!t) {
+  if (!t || ((t as { lite?: boolean }).lite && info.lat === undefined)) {
     info.warnings.push("食べログ页面抓取失败（可能被限流），稍后会自动重试");
     return;
   }
@@ -484,6 +703,7 @@ async function resolveTabelog(env: Env, raw: string, info: LinkInfo) {
 export async function resolveLinks(
   env: Env,
   links: { google_url?: string | null; tabelog_url?: string | null; google_place_id?: string | null },
+  opts: { autoTabelog?: boolean } = {},
 ) {
   const info: LinkInfo = { warnings: [] };
   const placeId = links.google_place_id?.trim() || undefined;
@@ -505,6 +725,10 @@ export async function resolveLinks(
       console.warn(e);
       info.warnings.push("食べログ链接解析失败");
     }
+  }
+  // Only a Google link: look for the same shop on Tabelog
+  if (google && !tabelog && info.google_place_id && opts.autoTabelog !== false) {
+    await autoTabelog(env, info);
   }
   // Only a Tabelog link: try to find the same shop on Google for the second rating
   if (!google && info.name && !info.google_place_id && env.GOOGLE_MAPS_API_KEY) {

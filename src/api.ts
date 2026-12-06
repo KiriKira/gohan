@@ -72,8 +72,19 @@ export interface LinkInfo {
   tabelog_url?: string;
   tabelog_rating?: number | null;
   tabelog_count?: number | null;
+  /** Same-name shops on Tabelog when a Google link could not be matched to one */
+  tabelog_candidates?: TabelogCandidate[];
   warnings: string[];
   existing_id?: string | null;
+}
+
+export interface TabelogCandidate {
+  tabelog_url: string;
+  name: string;
+  station?: string;
+  genre?: string;
+  tabelog_rating: number | null;
+  tabelog_count: number | null;
 }
 
 export interface Candidate {

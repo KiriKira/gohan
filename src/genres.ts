@@ -170,5 +170,44 @@ export function genreByKey(key: string) {
   return ALL.find(({ gen }) => gen.key === key)?.gen;
 }
 
+/** Map pin icon per genre: finer than the group emoji (焼き鳥 isn't 🍣). */
+const GENRE_EMOJI: Record<string, string> = {
+  nihon: "🍱", sushi: "🍣", kaisen: "🦐", tempura: "🍤", tonkatsu: "🐷", yakitori: "🍢", unagi: "🐟",
+  soba: "🥢", udon: "🥢", don: "🍚", konamon: "🐙", shabu: "🍲", kyodo: "🏮",
+  ramen: "🍜", tsukemen: "🍜", mazesoba: "🍜", tantan: "🍜",
+  yakiniku: "🥩", horumon: "🥩", jingisukan: "🐑", nabe: "🍲",
+  yoshoku: "🍳", steak: "🥩", french: "🍷", italian: "🍝", spanish: "🥘", burger: "🍔", innovative: "✨",
+  chuka: "🥡", gyoza: "🥟", dimsum: "🥟",
+  korean: "🌶️", thai: "🥥", vietnam: "🌿", indian: "🍛", curry: "🍛",
+  izakaya: "🍶", bar: "🍸",
+  cafe: "☕", bakery: "🥐", sweets: "🍰",
+};
+export const DEFAULT_PIN_EMOJI = "🍽️";
+
+const mainCache = new Map<string, string | null>();
+/** The genre a place is mostly about: the matching genre named first in its genre text. */
+export function mainGenre(text: string | null | undefined): string | null {
+  const k = text ?? "";
+  if (mainCache.has(k)) return mainCache.get(k)!;
+  const t = normalizeText(k);
+  let best: string | null = null;
+  let bestAt = Infinity;
+  for (const key of genresOf(text)) {
+    for (const kw of NORM.get(key)!.kw) {
+      const at = t.indexOf(kw);
+      if (at >= 0 && at < bestAt) {
+        bestAt = at;
+        best = key;
+      }
+    }
+  }
+  mainCache.set(k, best);
+  return best;
+}
+
+export function genreEmoji(key: string | null): string {
+  return (key && (GENRE_EMOJI[key] ?? groupOfGenre(key)?.emoji)) || DEFAULT_PIN_EMOJI;
+}
+
 /** All genre names, for the add / edit form suggestions. */
 export const GENRE_NAMES = ALL.map(({ gen }) => gen.name);

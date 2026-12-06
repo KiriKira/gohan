@@ -240,6 +240,7 @@ export function TopBar({ places, filters, setFilters, onRoll, rolling, onOpenPla
                 style={{ "--c": m.color } as React.CSSProperties}
                 onClick={() => setFilters({ verdict: filters.verdict === v ? null : v })}
               >
+                <i className="vdot" aria-hidden />
                 <span>{m.emoji}</span>
                 {m.label}
                 {n > 0 && <small>{n}</small>}
