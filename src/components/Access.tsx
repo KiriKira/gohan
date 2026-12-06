@@ -1,0 +1,179 @@
+import { useEffect, useState } from "react";
+import { api, timeAgo, type Access, type Member } from "../api";
+import { Avatar } from "./Ratings";
+
+/** Shown to logged-in users that are not (yet) allowed to post. */
+export function PendingNotice({
+  access,
+  note,
+  onRefresh,
+  toast,
+}: {
+  access: Access;
+  note: string | null;
+  onRefresh(): Promise<void>;
+  toast(m: string): void;
+}) {
+  const [text, setText] = useState(note ?? "");
+  const [busy, setBusy] = useState(false);
+  if (access.status === "rejected") {
+    return (
+      <div className="access-card rejected">
+        <div className="access-icon">🙅</div>
+        <div>
+          <b>申请没有通过</b>
+          <p className="muted small">你还是可以逛地图。如果是误会，请联系群管理员，或者先加入群再重新登录。</p>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className="access-card">
+      <div className="access-icon">⏳</div>
+      <div className="grow">
+        <b>等待审批</b>
+        <p className="muted small">你不在朋友群里，申请已经发给群管理员。审批通过或者加入群后，就能加店和写点评了。</p>
+        <textarea
+          rows={2}
+          placeholder="介绍一下自己（会发给管理员，可选）"
+          value={text}
+          maxLength={300}
+          onChange={(e) => setText(e.target.value)}
+        />
+        <div className="row-end">
+          <button
+            className="btn ghost sm"
+            onClick={async () => {
+              await onRefresh();
+              toast("已刷新");
+            }}
+          >
+            我进群了 / 刷新
+          </button>
+          <button
+            className="btn primary sm"
+            disabled={busy || text.trim() === (note ?? "")}
+            onClick={async () => {
+              setBusy(true);
+              try {
+                await api.requestAccess(text);
+                await onRefresh();
+                toast("已发送给管理员");
+              } catch (e) {
+                toast((e as Error).message);
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            更新申请
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const VIA_LABEL: Record<NonNullable<Access["via"]>, string> = {
+  open: "开放注册",
+  whitelist: "白名单",
+  group: "群成员",
+  approved: "已审批",
+};
+
+export function AccessBadge({ access }: { access: Access }) {
+  if (access.status !== "ok" || !access.via) return null;
+  return (
+    <span className="access-badge">
+      {VIA_LABEL[access.via]}
+      {access.admin ? " · 管理员" : ""}
+    </span>
+  );
+}
+
+/** Admin view: pending requests + people let in by hand. */
+export function Members({ toast }: { toast(m: string): void }) {
+  const [members, setMembers] = useState<Member[] | null>(null);
+  useEffect(() => {
+    api.members().then((r) => setMembers(r.members), (e) => toast(e.message));
+  }, [toast]);
+  if (!members) return null;
+  const act = async (m: Member, action: "approve" | "reject" | "revoke") => {
+    if (action === "revoke" && !confirm(`撤销 ${m.name} 的审批？（如果在群里或白名单中仍可使用）`)) return;
+    try {
+      setMembers((await api.decide(m.id, action)).members);
+      toast(action === "approve" ? `已通过 ${m.name}` : action === "reject" ? `已拒绝 ${m.name}` : "已撤销");
+    } catch (e) {
+      toast((e as Error).message);
+    }
+  };
+  const pending = members.filter((m) => m.approval === "pending" && !m.in_group && !m.whitelisted);
+  const others = members.filter((m) => !pending.includes(m));
+  return (
+    <section>
+      <h3>
+        成员审批 {pending.length > 0 && <span className="count-badge">{pending.length}</span>}
+      </h3>
+      <p className="muted small">群成员和白名单会自动通过，这里只有群外的人。群里的管理员也可以直接在 Telegram 消息里点按钮。</p>
+      {pending.length === 0 && <p className="muted small center pad">没有待审批的申请 🎉</p>}
+      <ul className="members">
+        {pending.map((m) => (
+          <li key={m.id}>
+            <Avatar user={m} size={36} />
+            <div className="grow">
+              <div className="member-name">
+                {m.name} {m.username && <span className="muted small">@{m.username}</span>}
+              </div>
+              {m.approval_note && <div className="member-note">“{m.approval_note}”</div>}
+              <div className="muted small">申请于 {m.requested_at ? timeAgo(m.requested_at) : "—"}</div>
+            </div>
+            <div className="member-actions">
+              <button className="btn sm ghost" onClick={() => act(m, "reject")}>
+                拒绝
+              </button>
+              <button className="btn sm primary" onClick={() => act(m, "approve")}>
+                通过
+              </button>
+            </div>
+          </li>
+        ))}
+      </ul>
+      {others.length > 0 && (
+        <details className="members-history">
+          <summary className="muted small">已处理 {others.length}</summary>
+          <ul className="members">
+            {others.map((m) => (
+              <li key={m.id}>
+                <Avatar user={m} size={30} />
+                <div className="grow">
+                  <div className="member-name">{m.name}</div>
+                  <div className="muted small">
+                    {m.in_group
+                      ? "已进群"
+                      : m.whitelisted
+                        ? "白名单"
+                        : m.approval === "approved"
+                          ? `已通过${m.reviewer_name ? ` · ${m.reviewer_name}` : ""}`
+                          : m.approval === "rejected"
+                            ? `已拒绝${m.reviewer_name ? ` · ${m.reviewer_name}` : ""}`
+                            : "待审批"}
+                  </div>
+                </div>
+                {m.approval === "approved" && (
+                  <button className="link small danger" onClick={() => act(m, "revoke")}>
+                    撤销
+                  </button>
+                )}
+                {m.approval === "rejected" && (
+                  <button className="link small" onClick={() => act(m, "approve")}>
+                    改为通过
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </section>
+  );
+}

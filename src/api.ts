@@ -85,6 +85,26 @@ export interface Candidate {
   google_count: number | null;
 }
 
+export interface Access {
+  status: "ok" | "pending" | "rejected";
+  via: "open" | "whitelist" | "group" | "approved" | null;
+  admin: boolean;
+}
+
+export interface Member {
+  id: number;
+  name: string;
+  username: string | null;
+  avatar_url: string | null;
+  in_group: boolean;
+  whitelisted: boolean;
+  approval: "pending" | "approved" | "rejected";
+  approval_note: string | null;
+  requested_at: number | null;
+  reviewed_at: number | null;
+  reviewer_name: string | null;
+}
+
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
     super(message);
@@ -105,7 +125,17 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
 }
 
 export const api = {
-  me: () => req<{ user: User | null; features: { google: boolean; devLogin: boolean } }>("GET", "/api/me"),
+  me: () =>
+    req<{
+      user: User | null;
+      access: Access | null;
+      request: { note: string | null; requested_at: number | null } | null;
+      features: { google: boolean; devLogin: boolean; openMode: boolean };
+    }>("GET", "/api/me"),
+  requestAccess: (note: string) => req("POST", "/api/access/request", { note }),
+  members: () => req<{ members: Member[] }>("GET", "/api/admin/members"),
+  decide: (id: number, action: "approve" | "reject" | "revoke") =>
+    req<{ members: Member[] }>("POST", `/api/admin/members/${id}`, { action }),
   places: () => req<{ places: PlaceSummary[] }>("GET", "/api/places"),
   place: (id: string) => req<PlaceDetail>("GET", `/api/places/${id}`),
   createPlace: (body: Record<string, unknown>) =>

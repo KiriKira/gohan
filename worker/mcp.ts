@@ -317,6 +317,22 @@ async function handleMessage(c: Context<AppEnv>, msg: any) {
 export async function mcpHandler(c: Context<AppEnv>) {
   if (c.req.method === "GET") return c.text("This MCP server does not offer an SSE stream.", 405, { allow: "POST" });
   if (c.req.method === "DELETE") return c.body(null, 405);
+  if (c.get("user") && c.get("access")?.status !== "ok") {
+    return c.json(
+      {
+        jsonrpc: "2.0",
+        id: null,
+        error: {
+          code: -32003,
+          message:
+            c.get("access")?.status === "rejected"
+              ? "Your Gohan access request was rejected"
+              : "Your Gohan account is waiting for approval by a group admin",
+        },
+      },
+      403,
+    );
+  }
   if (!c.get("user")) {
     return c.json({ jsonrpc: "2.0", id: null, error: { code: -32001, message: "Missing or invalid token. Create one in Gohan › 设置 › MCP" } }, 401, {
       "WWW-Authenticate": 'Bearer realm="gohan"',

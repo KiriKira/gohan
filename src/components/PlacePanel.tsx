@@ -7,13 +7,15 @@ import { Lightbox } from "./Lightbox";
 interface Props {
   id: string;
   me: User | null;
+  /** Logged in and allowed to post (group member / whitelisted / approved) */
+  canPost: boolean;
   version: number;
   onChanged(): void;
   toast(msg: string): void;
   onLoaded(p: PlaceDetail): void;
 }
 
-export function PlacePanel({ id, me, version, onChanged, toast, onLoaded }: Props) {
+export function PlacePanel({ id, me, canPost, version, onChanged, toast, onLoaded }: Props) {
   const [place, setPlace] = useState<PlaceDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [lb, setLb] = useState<{ photos: string[]; i: number } | null>(null);
@@ -86,7 +88,7 @@ export function PlacePanel({ id, me, version, onChanged, toast, onLoaded }: Prop
         <button className="icon-btn" onClick={share} aria-label="分享" title="分享">
           ⤴
         </button>
-        {me && (
+        {canPost && (
           <button className="icon-btn" onClick={() => setEditing((x) => !x)} aria-label="编辑" title="编辑">
             ✎
           </button>
@@ -111,7 +113,7 @@ export function PlacePanel({ id, me, version, onChanged, toast, onLoaded }: Prop
         {place.address && <div className="addr">{place.address}</div>}
       </header>
 
-      {editing && me ? (
+      {editing && canPost ? (
         <EditPlace
           place={place}
           onDone={(p) => {
@@ -131,7 +133,7 @@ export function PlacePanel({ id, me, version, onChanged, toast, onLoaded }: Prop
             <a className="btn" href={directions} target="_blank" rel="noreferrer">
               🧭 导航
             </a>
-            {(place.google_place_id || place.tabelog_url) && me && (
+            {(place.google_place_id || place.tabelog_url) && canPost && (
               <button className="btn" onClick={refresh} disabled={busy}>
                 {busy ? "更新中…" : "↻ 刷新评分"}
               </button>
@@ -148,9 +150,13 @@ export function PlacePanel({ id, me, version, onChanged, toast, onLoaded }: Prop
         </div>
         <VerdictBar counts={place.counts} />
 
-        {me ? (
+        {me && canPost ? (
           <button className="btn primary block" onClick={() => navigate(`/p/${place.id}/review`)}>
             {mine ? "再记一次" : "✍️ 写点评"}
+          </button>
+        ) : me ? (
+          <button className="btn block" disabled>
+            ⏳ 审批通过后就能点评
           </button>
         ) : (
           <a className="btn tg block" href={loginUrl()}>

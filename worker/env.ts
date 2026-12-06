@@ -7,7 +7,18 @@ export interface Env {
   /** Only for testing against a mock provider; defaults to https://oauth.telegram.org */
   TELEGRAM_OIDC_ISSUER?: string;
   GOOGLE_MAPS_API_KEY?: string;
+  /** Bot token from BotFather: used for the group check and approval messages */
+  TELEGRAM_BOT_TOKEN?: string;
+  /** Chat id of the friends group (e.g. -1001234567890). Members get in automatically. */
+  TELEGRAM_GROUP_ID?: string;
+  /** Optional: post approval requests somewhere other than the group */
+  TELEGRAM_NOTIFY_CHAT_ID?: string;
+  /** Only for tests against a mock Bot API */
+  TELEGRAM_API_BASE?: string;
+  /** Manual whitelist: always allowed, comma separated Telegram user ids */
   ALLOWED_TELEGRAM_IDS?: string;
+  /** Extra approvers besides the group's admins */
+  ADMIN_TELEGRAM_IDS?: string;
   DEV_LOGIN?: string;
 }
 
@@ -18,4 +29,10 @@ export interface User {
   avatar_url: string | null;
 }
 
-export type AppEnv = { Bindings: Env; Variables: { user: User | null } };
+export interface Access {
+  status: "ok" | "pending" | "rejected";
+  via: "open" | "whitelist" | "group" | "approved" | null;
+  admin: boolean;
+}
+
+export type AppEnv = { Bindings: Env; Variables: { user: User | null; access: Access | null } };

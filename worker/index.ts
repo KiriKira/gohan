@@ -1,6 +1,8 @@
 import { Hono } from "hono";
 import type { AppEnv, Env } from "./env";
-import { auth, createApiToken, loadUser, requireUser } from "./auth";
+import { auth, createApiToken, loadUser, requireAdmin, requireUser } from "./auth";
+import { decide, isOpenMode, listMembers, submitRequest, type Decision } from "./access";
+import { telegramWebhook } from "./webhook";
 import { mcpHandler } from "./mcp";
 import { googleSearch, resolveLinks } from "./links";
 import {
@@ -29,6 +31,7 @@ app.onError((err, c) => {
 app.use("*", loadUser);
 app.route("/auth", auth);
 app.all("/mcp", mcpHandler);
+app.post("/telegram/webhook", telegramWebhook);
 
 // ---------- photos (served from R2) ----------
 app.get("/photos/*", async (c) => {
@@ -45,12 +48,39 @@ app.get("/photos/*", async (c) => {
 // ---------- API ----------
 const api = new Hono<AppEnv>();
 
-api.get("/me", (c) =>
-  c.json({
-    user: c.get("user"),
-    features: { google: !!c.env.GOOGLE_MAPS_API_KEY, devLogin: c.env.DEV_LOGIN === "1" },
-  }),
-);
+api.get("/me", async (c) => {
+  const user = c.get("user");
+  let request: { note: string | null; requested_at: number | null } | null = null;
+  if (user && c.get("access")?.status !== "ok") {
+    request = await c.env.DB.prepare("SELECT approval_note AS note, requested_at FROM users WHERE id = ?1").bind(user.id).first();
+  }
+  return c.json({
+    user,
+    access: c.get("access"),
+    request,
+    features: { google: !!c.env.GOOGLE_MAPS_API_KEY, devLogin: c.env.DEV_LOGIN === "1", openMode: isOpenMode(c.env) },
+  });
+});
+
+/** Pending users can add a note to their request (also re-posts it to the admins if needed). */
+api.post("/access/request", async (c) => {
+  const user = c.get("user");
+  if (!user) return c.json({ error: "请先登录" }, 401);
+  if (c.get("access")?.status !== "pending") return c.json({ error: "不需要申请" }, 400);
+  const { note } = await c.req.json<{ note?: string }>().catch(() => ({ note: undefined }));
+  await submitRequest(c.env, new URL(c.req.url).origin, user.id, typeof note === "string" ? note : "");
+  return c.json({ ok: true });
+});
+
+api.get("/admin/members", requireAdmin, async (c) => c.json({ members: await listMembers(c.env) }));
+
+api.post("/admin/members/:id", requireAdmin, async (c) => {
+  const { action } = await c.req.json<{ action: Decision }>();
+  if (!["approve", "reject", "revoke"].includes(action)) throw new HttpError(400, "未知操作");
+  const me = c.get("user")!;
+  await decide(c.env, new URL(c.req.url).origin, Number(c.req.param("id")), action, { id: me.id, name: me.name });
+  return c.json({ members: await listMembers(c.env) });
+});
 
 api.get("/places", async (c) => {
   const places = await listPlaces(c.env, {

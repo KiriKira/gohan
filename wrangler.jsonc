@@ -7,7 +7,7 @@
   "observability": { "enabled": true },
   "assets": {
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*", "/auth/*", "/mcp", "/mcp/*", "/photos/*"]
+    "run_worker_first": ["/api/*", "/auth/*", "/mcp", "/mcp/*", "/photos/*", "/telegram/*"]
   },
   "d1_databases": [
     {
@@ -24,14 +24,22 @@
     "crons": ["17 19 * * *"]
   },
   "vars": {
-    // Your bot's numeric id (the part before ":" in the bot token)
+    // Your bot's numeric id (the part before ":" in the bot token). Optional if TELEGRAM_BOT_TOKEN is set.
     "TELEGRAM_CLIENT_ID": "",
-    // Optional: comma separated Telegram user ids allowed to log in. Empty = anyone.
+    // The friends group's chat id (e.g. -1001234567890). Members are let in automatically,
+    // everyone else needs approval from a group admin. Send /chatid in the group to get it.
+    "TELEGRAM_GROUP_ID": "",
+    // Optional: post approval requests to another chat instead of the group
+    "TELEGRAM_NOTIFY_CHAT_ID": "",
+    // Manual whitelist: comma separated Telegram user ids that are always allowed
     "ALLOWED_TELEGRAM_IDS": "",
+    // Extra approvers besides the group's admins
+    "ADMIN_TELEGRAM_IDS": "",
     // Set to "1" only for local development: enables /auth/dev fake login
     "DEV_LOGIN": ""
   }
   // Secrets (wrangler secret put …):
   //   TELEGRAM_CLIENT_SECRET   – from BotFather › Bot Settings › Web Login
+  //   TELEGRAM_BOT_TOKEN       – the bot's token, for the group check & approval messages
   //   GOOGLE_MAPS_API_KEY      – Places API (New) key, for Google ratings & search
 }

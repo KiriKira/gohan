@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, loginUrl, type PlaceDetail, type PlaceSummary, type User } from "./api";
+import { api, loginUrl, type Access, type PlaceDetail, type PlaceSummary, type User } from "./api";
 import { MapView, type MapApi } from "./MapView";
 import { navigate, parsePath, usePath } from "./router";
 import { VERDICT_META, VERDICTS, type Verdict } from "./verdict";
@@ -9,6 +9,7 @@ import { ReviewComposer } from "./components/ReviewComposer";
 import { AddPlace } from "./components/AddPlace";
 import { Settings } from "./components/Settings";
 import { Avatar } from "./components/Ratings";
+import { PendingNotice } from "./components/Access";
 
 function useMedia(q: string) {
   const [m, setM] = useState(() => matchMedia(q).matches);
@@ -29,7 +30,10 @@ export function App() {
   const mobile = useMedia("(max-width: 760px)");
 
   const [me, setMe] = useState<User | null>(null);
-  const [features, setFeatures] = useState({ google: false, devLogin: false });
+  const [access, setAccess] = useState<Access | null>(null);
+  const [requestNote, setRequestNote] = useState<string | null>(null);
+  const [pendingCount, setPendingCount] = useState(0);
+  const [features, setFeatures] = useState({ google: false, devLogin: false, openMode: true });
   const [places, setPlaces] = useState<PlaceSummary[] | null>(null);
   const [version, setVersion] = useState(0);
   const [query, setQuery] = useState("");
@@ -55,13 +59,37 @@ export function App() {
     setVersion((v) => v + 1);
   }, [loadPlaces]);
 
+  const refreshMe = useCallback(async () => {
+    const r = await api.me();
+    setMe(r.user);
+    setAccess(r.access);
+    setRequestNote(r.request?.note ?? null);
+    setFeatures(r.features);
+    if (r.access?.admin) {
+      api.members().then(
+        (m) => setPendingCount(m.members.filter((x) => x.approval === "pending" && !x.in_group && !x.whitelisted).length),
+        () => {},
+      );
+    }
+  }, []);
+  const canPost = access?.status === "ok";
+
   useEffect(() => {
-    api.me().then((r) => {
-      setMe(r.user);
-      setFeatures(r.features);
-    });
+    refreshMe();
     loadPlaces().catch(() => setPlaces([]));
-  }, [loadPlaces]);
+  }, [loadPlaces, refreshMe]);
+
+  // Waiting for approval: pick it up as soon as the user comes back to the tab
+  useEffect(() => {
+    if (!me || canPost) return;
+    const on = () => document.visibilityState === "visible" && refreshMe();
+    document.addEventListener("visibilitychange", on);
+    const t = setInterval(on, 60000);
+    return () => {
+      document.removeEventListener("visibilitychange", on);
+      clearInterval(t);
+    };
+  }, [me, canPost, refreshMe]);
 
   // Keyboard: "/" to search, Esc to go back
   useEffect(() => {
@@ -97,6 +125,11 @@ export function App() {
     } else if (!localStorage.getItem("gohan:view")) mapApi.current.fit(places);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [places]);
+
+  // Make sure people waiting for approval see the notice on phones
+  useEffect(() => {
+    if (me && access && access.status !== "ok") setSheet((s) => (s === "peek" ? "half" : s));
+  }, [me, access]);
 
   // Mobile sheet follows the route
   useEffect(() => {
@@ -141,9 +174,24 @@ export function App() {
   };
 
   const requireLogin = (to: string) => {
-    if (me) navigate(to);
-    else location.href = `/auth/login?next=${encodeURIComponent(to)}`;
+    if (!me) location.href = `/auth/login?next=${encodeURIComponent(to)}`;
+    else if (!canPost) toast(access?.status === "rejected" ? "你的申请没有通过" : "还在等待管理员审批");
+    else navigate(to);
   };
+  const pendingNotice =
+    me && access && !canPost ? (
+      <PendingNotice access={access} note={requestNote} onRefresh={refreshMe} toast={toast} />
+    ) : null;
+  const pendingPage = (
+    <div>
+      <div className="detail-top">
+        <button className="icon-btn" onClick={() => history.back()} aria-label="返回">
+          ←
+        </button>
+      </div>
+      {pendingNotice}
+    </div>
+  );
 
   const panelVisible = !picking && (mobile || panelOpen || route.view !== "home");
   const sheetHeights: Record<Sheet, string> = {
@@ -164,6 +212,7 @@ export function App() {
         <PlacePanel
           id={route.id!}
           me={me}
+          canPost={canPost}
           version={version}
           onChanged={changed}
           toast={toast}
@@ -172,19 +221,25 @@ export function App() {
       );
       break;
     case "review":
-      content = me ? (
+      content = !me ? (
+        <LoginPrompt />
+      ) : !canPost ? (
+        pendingPage
+      ) : (
         <ReviewComposer
           placeId={route.id!}
           placeName={placeName[route.id!] ?? places?.find((p) => p.id === route.id)?.name}
           onPosted={changed}
           toast={toast}
         />
-      ) : (
-        <LoginPrompt />
       );
       break;
     case "add":
-      content = me ? (
+      content = !me ? (
+        <LoginPrompt />
+      ) : !canPost ? (
+        pendingPage
+      ) : (
         <AddPlace
           googleEnabled={features.google}
           mapCenter={() => mapApi.current?.center() ?? { lat: 35.68, lng: 139.76 }}
@@ -192,16 +247,22 @@ export function App() {
           onCreated={loadPlaces}
           toast={toast}
         />
-      ) : (
-        <LoginPrompt />
       );
       break;
     case "settings":
-      content = me ? <Settings me={me} onLogout={logout} toast={toast} /> : <LoginPrompt />;
+      content =
+        me && access ? (
+          <Settings me={me} access={access} note={requestNote} onRefresh={refreshMe} onLogout={logout} toast={toast} />
+        ) : (
+          <LoginPrompt />
+        );
       break;
     default:
       content = places ? (
-        <PlaceList places={filtered} total={places.length} filtered={!!query || !!filter} />
+        <>
+          {pendingNotice}
+          <PlaceList places={filtered} total={places.length} filtered={!!query || !!filter} />
+        </>
       ) : (
         <div className="list">
           <div className="sk sk-card" />
@@ -267,6 +328,7 @@ export function App() {
         {me ? (
           <button className="glass account-btn" onClick={() => navigate("/settings")} title="设置">
             <Avatar user={me} size={34} />
+            {(pendingCount > 0 || (access && !canPost)) && <span className="pending-dot" />}
           </button>
         ) : (
           <a className="btn tg" href={loginUrl()}>

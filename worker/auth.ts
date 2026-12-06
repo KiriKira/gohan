@@ -2,6 +2,8 @@ import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 import { createRemoteJWKSet, jwtVerify, type JWTPayload } from "jose";
 import type { AppEnv, Env, User } from "./env";
+import { evaluateAccess, loadAccessRow, submitRequest, USER_COLUMNS, type UserAccessRow } from "./access";
+import { ensureWebhook } from "./telegram";
 import { b64url, newId, now, randomToken, sha256 } from "./util";
 
 /*
@@ -44,16 +46,13 @@ function oidcConfig(env: Env): Promise<OidcConfig> {
 let jwks: ReturnType<typeof createRemoteJWKSet> | null = null;
 let jwksUri = "";
 
-function safeNext(next: string | undefined | null): string {
-  return next && next.startsWith("/") && !next.startsWith("//") ? next : "/";
+/** Bot id = client id; falls back to the numeric prefix of the bot token. */
+function clientId(env: Env): string {
+  return env.TELEGRAM_CLIENT_ID?.trim() || env.TELEGRAM_BOT_TOKEN?.split(":")[0] || "";
 }
 
-function isAllowed(env: Env, userId: number): boolean {
-  const list = (env.ALLOWED_TELEGRAM_IDS ?? "")
-    .split(/[,\s]+/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-  return list.length === 0 || list.includes(String(userId));
+function safeNext(next: string | undefined | null): string {
+  return next && next.startsWith("/") && !next.startsWith("//") ? next : "/";
 }
 
 function secureCookies(c: Context): boolean {
@@ -68,6 +67,16 @@ async function startSession(c: Context<AppEnv>, user: User) {
   )
     .bind(user.id, user.name, user.username, user.avatar_url)
     .run();
+
+  // Fresh group check on every login; outsiders become a pending request
+  const origin = new URL(c.req.url).origin;
+  const row = (await loadAccessRow(c.env, user.id))!;
+  const access = await evaluateAccess(c.env, row, { force: true });
+  if (access.status === "pending" && row.approval !== "pending") {
+    c.executionCtx.waitUntil(submitRequest(c.env, origin, user.id));
+  }
+  c.executionCtx.waitUntil(ensureWebhook(c.env, origin));
+
   const token = randomToken();
   await c.env.DB.prepare("INSERT INTO sessions (id, user_id, expires_at) VALUES (?1, ?2, ?3)")
     .bind(await sha256(token), user.id, now() + SESSION_TTL)
@@ -92,7 +101,7 @@ function errorPage(message: string, status: 400 | 403 | 500 = 400) {
 export const auth = new Hono<AppEnv>();
 
 auth.get("/login", async (c) => {
-  if (!c.env.TELEGRAM_CLIENT_ID) {
+  if (!clientId(c.env)) {
     if (c.env.DEV_LOGIN === "1") return c.redirect(`/auth/dev?next=${encodeURIComponent(safeNext(c.req.query("next")))}`);
     return errorPage("服务器还没有配置 TELEGRAM_CLIENT_ID", 500);
   }
@@ -113,7 +122,7 @@ auth.get("/login", async (c) => {
 
   const url = new URL(cfg.authorization_endpoint);
   url.search = new URLSearchParams({
-    client_id: c.env.TELEGRAM_CLIENT_ID,
+    client_id: clientId(c.env),
     redirect_uri: `${origin}/auth/callback`,
     response_type: "code",
     scope: "openid profile",
@@ -148,13 +157,13 @@ auth.get("/callback", async (c) => {
     headers: {
       "content-type": "application/x-www-form-urlencoded",
       accept: "application/json",
-      authorization: "Basic " + btoa(`${c.env.TELEGRAM_CLIENT_ID}:${c.env.TELEGRAM_CLIENT_SECRET ?? ""}`),
+      authorization: "Basic " + btoa(`${clientId(c.env)}:${c.env.TELEGRAM_CLIENT_SECRET ?? ""}`),
     },
     body: new URLSearchParams({
       grant_type: "authorization_code",
       code,
       redirect_uri: `${origin}/auth/callback`,
-      client_id: c.env.TELEGRAM_CLIENT_ID,
+      client_id: clientId(c.env),
       code_verifier: flow.verifier,
     }),
   });
@@ -173,7 +182,7 @@ auth.get("/callback", async (c) => {
   try {
     ({ payload: claims } = await jwtVerify(id_token, jwks, {
       issuer: ISSUER,
-      audience: String(c.env.TELEGRAM_CLIENT_ID),
+      audience: clientId(c.env),
     }));
   } catch (e) {
     console.error("id_token verification failed", e);
@@ -183,7 +192,6 @@ auth.get("/callback", async (c) => {
 
   const id = Number(claims.id ?? claims.sub);
   if (!Number.isSafeInteger(id)) return errorPage("无法识别 Telegram 用户 id", 500);
-  if (!isAllowed(c.env, id)) return errorPage("这是一个小圈子，你还不在名单里 🙏", 403);
 
   const name =
     (claims.name as string | undefined) ||
@@ -215,42 +223,53 @@ auth.post("/logout", async (c) => {
   return c.json({ ok: true });
 });
 
-/** Resolves the current user from the session cookie or a `Bearer` personal access token. */
+/** Resolves the current user (session cookie or `Bearer` personal access token) and their access. */
 export const loadUser: MiddlewareHandler<AppEnv> = async (c, next) => {
   c.set("user", null);
+  c.set("access", null);
+  let row: (UserAccessRow & { token_id?: string }) | null = null;
   const header = c.req.header("authorization");
   if (header?.toLowerCase().startsWith("bearer ")) {
-    const hash = await sha256(header.slice(7).trim());
-    const row = await c.env.DB.prepare(
-      `SELECT u.id, u.name, u.username, u.avatar_url, t.id AS token_id FROM api_tokens t
-       JOIN users u ON u.id = t.user_id WHERE t.token_hash = ?1`,
+    row = await c.env.DB.prepare(
+      `SELECT ${USER_COLUMNS}, t.id AS token_id FROM api_tokens t JOIN users u ON u.id = t.user_id WHERE t.token_hash = ?1`,
     )
-      .bind(hash)
-      .first<User & { token_id: string }>();
-    if (row) {
+      .bind(await sha256(header.slice(7).trim()))
+      .first();
+    if (row?.token_id) {
       c.executionCtx.waitUntil(
         c.env.DB.prepare("UPDATE api_tokens SET last_used_at = ?1 WHERE id = ?2").bind(now(), row.token_id).run(),
       );
-      const { token_id: _, ...user } = row;
-      c.set("user", user);
     }
   } else {
     const token = getCookie(c, SESSION_COOKIE);
     if (token) {
-      const user = await c.env.DB.prepare(
-        `SELECT u.id, u.name, u.username, u.avatar_url FROM sessions s
-         JOIN users u ON u.id = s.user_id WHERE s.id = ?1 AND s.expires_at > ?2`,
+      row = await c.env.DB.prepare(
+        `SELECT ${USER_COLUMNS} FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = ?1 AND s.expires_at > ?2`,
       )
         .bind(await sha256(token), now())
-        .first<User>();
-      c.set("user", user ?? null);
+        .first();
     }
+  }
+  if (row) {
+    c.set("access", await evaluateAccess(c.env, row));
+    c.set("user", { id: row.id, name: row.name, username: row.username, avatar_url: row.avatar_url });
   }
   await next();
 };
 
+/** Logged in AND allowed (group member / whitelisted / approved). */
 export const requireUser: MiddlewareHandler<AppEnv> = async (c, next) => {
   if (!c.get("user")) return c.json({ error: "请先登录" }, 401);
+  const access = c.get("access");
+  if (access?.status !== "ok") {
+    return c.json({ error: access?.status === "rejected" ? "你的申请没有通过" : "还在等待管理员审批" }, 403);
+  }
+  await next();
+};
+
+export const requireAdmin: MiddlewareHandler<AppEnv> = async (c, next) => {
+  if (!c.get("user")) return c.json({ error: "请先登录" }, 401);
+  if (!c.get("access")?.admin) return c.json({ error: "只有管理员可以操作" }, 403);
   await next();
 };
 

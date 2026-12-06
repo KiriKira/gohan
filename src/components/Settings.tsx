@@ -1,11 +1,50 @@
 import { useEffect, useState } from "react";
-import { api, timeAgo, type User } from "../api";
+import { api, timeAgo, type Access, type User } from "../api";
 import { navigate } from "../router";
 import { Avatar } from "./Ratings";
+import { AccessBadge, Members, PendingNotice } from "./Access";
 
 type Token = { id: string; name: string; created_at: number; last_used_at: number | null };
 
-export function Settings({ me, onLogout, toast }: { me: User; onLogout(): void; toast(m: string): void }) {
+interface Props {
+  me: User;
+  access: Access;
+  note: string | null;
+  onRefresh(): Promise<void>;
+  onLogout(): void;
+  toast(m: string): void;
+}
+
+export function Settings({ me, access, note, onRefresh, onLogout, toast }: Props) {
+  return (
+    <div className="settings">
+      <div className="detail-top">
+        <button className="icon-btn" onClick={() => navigate("/")} aria-label="返回">
+          ←
+        </button>
+        <h2 className="grow">设置</h2>
+      </div>
+
+      <div className="me-card">
+        <Avatar user={me} size={48} />
+        <div className="grow">
+          <div className="name">{me.name}</div>
+          {me.username && <div className="muted small">@{me.username}</div>}
+          <AccessBadge access={access} />
+        </div>
+        <button className="btn ghost" onClick={onLogout}>
+          退出登录
+        </button>
+      </div>
+
+      {access.status !== "ok" && <PendingNotice access={access} note={note} onRefresh={onRefresh} toast={toast} />}
+      {access.admin && <Members toast={toast} />}
+      {access.status === "ok" && <McpTokens toast={toast} />}
+    </div>
+  );
+}
+
+function McpTokens({ toast }: { toast(m: string): void }) {
   const [tokens, setTokens] = useState<Token[]>([]);
   const [fresh, setFresh] = useState<string | null>(null);
   const [name, setName] = useState("");
@@ -28,25 +67,7 @@ export function Settings({ me, onLogout, toast }: { me: User; onLogout(): void; 
   };
 
   return (
-    <div className="settings">
-      <div className="detail-top">
-        <button className="icon-btn" onClick={() => navigate("/")} aria-label="返回">
-          ←
-        </button>
-        <h2 className="grow">设置</h2>
-      </div>
-
-      <div className="me-card">
-        <Avatar user={me} size={48} />
-        <div className="grow">
-          <div className="name">{me.name}</div>
-          {me.username && <div className="muted small">@{me.username}</div>}
-        </div>
-        <button className="btn ghost" onClick={onLogout}>
-          退出登录
-        </button>
-      </div>
-
+    <>
       <section>
         <h3>MCP 接入</h3>
         <p className="muted small">
@@ -112,6 +133,6 @@ export function Settings({ me, onLogout, toast }: { me: User; onLogout(): void; 
           ))}
         </ul>
       </section>
-    </div>
+    </>
   );
 }

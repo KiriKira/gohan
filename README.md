@@ -6,6 +6,7 @@
 - **加店**：贴 Google Maps / 食べログ 链接自动识别店名、位置，并抓取 **Google 评分** 和 **食べログ 评分**（每天自动刷新）；也可以用 Google 搜索或在地图上手动选点
 - **点评**：不打星，只有四档；可带多张图（浏览器端压缩成 WebP 并去除 EXIF/GPS 后上传）
 - **登录**：Telegram 官方 OpenID Connect（Authorization Code + PKCE）
+- **准入**：朋友群里的人登录即通过；群外的人自动生成申请，bot 发到群里，群管理员点「✅ 通过 / ❌ 拒绝」即可（网页设置里也能审批）；白名单可以额外手动放行
 - **MCP**：每个人可以在「设置」里生成令牌，让 Claude 等 AI 助手帮你搜店 / 加店 / 写带图点评
 - **Serverless**：一个 Cloudflare Worker（静态资源 + API + MCP + Cron），数据在 D1，图片在 R2
 
@@ -36,12 +37,34 @@ npx wrangler login
    npm run db:migrate:remote
    ```
 
-2. **Telegram 登录**
+2. **Telegram 登录 + 群组准入**
    - 在 [@BotFather](https://t.me/BotFather) 用 `/newbot` 建一个 bot（已有的也行）。
    - 打开 bot 的 **Bot Settings → Web Login**，把站点域名和回调地址 `https://<你的域名>/auth/callback` 加进去，拿到 **Client Secret**。
-   - `wrangler.jsonc` 里 `TELEGRAM_CLIENT_ID` 填 bot 的数字 id（bot token 冒号前那段）。
-   - `npx wrangler secret put TELEGRAM_CLIENT_SECRET`
-   - 想限制只有朋友能登录：`ALLOWED_TELEGRAM_IDS` 填逗号分隔的 Telegram 用户 id（留空 = 任何人都能登录）。
+   - 设置两个 secret：
+
+     ```bash
+     npx wrangler secret put TELEGRAM_CLIENT_SECRET   # Web Login 的 Client Secret
+     npx wrangler secret put TELEGRAM_BOT_TOKEN       # bot token，用来查群成员、发审批消息
+     ```
+
+     （`TELEGRAM_CLIENT_ID` 可以留空，会自动取 bot token 冒号前的数字。）
+   - 部署后**先自己登录一次**（这会把 bot 的 webhook 指向你的站点），然后把 bot 拉进朋友群。bot 进群时会自动发出本群的 chat id；之后也可以在群里发 `/chatid` 获取。
+   - 把 chat id 填到 `wrangler.jsonc` 的 `TELEGRAM_GROUP_ID`，重新 `npm run deploy`。
+
+   准入规则（按顺序）：
+
+   | 情况 | 结果 |
+   | --- | --- |
+   | 在 `ALLOWED_TELEGRAM_IDS` 白名单里 | 直接通过（额外的手动放行） |
+   | 是群成员 | 直接通过；每 6 小时复查一次，退群后失去权限 |
+   | 被管理员审批通过过 | 通过（即使不在群里） |
+   | 都不是 | 生成申请，bot 把带「通过 / 拒绝」按钮的消息发到群里 |
+
+   - 只有**群管理员**（以及 `ADMIN_TELEGRAM_IDS` 里的人）能点审批按钮，网页「设置 → 成员审批」里也能操作、撤销。
+   - 申请人等待期间可以浏览地图，也可以补一段自我介绍（会更新到群里那条消息上）；申请人进群后几分钟内会自动通过。
+   - 不想把申请发到群里，可以用 `TELEGRAM_NOTIFY_CHAT_ID` 指定别的聊天（比如管理员小群）。
+   - 如果 `TELEGRAM_GROUP_ID` 和白名单都没配，网站对所有 Telegram 用户开放。
+   - bot 只需要在群里，查成员一般不需要管理员权限；如果查询失败，把 bot 设为管理员再试。
 
 3. **Google 评分（推荐）**
    - 在 Google Cloud 启用 **Places API (New)**，建一个只允许 Places API 的 key。
@@ -64,7 +87,7 @@ npm run db:migrate:local
 npm run dev
 ```
 
-本地不配 Telegram 时，访问 `/auth/dev?name=小明&id=1` 直接以假用户登录（只有 `DEV_LOGIN=1` 时可用，**不要在线上开启**）。
+本地不配 Telegram 时，访问 `/auth/dev?name=小明&id=1` 直接以假用户登录（会照常走群组/审批检查）（只有 `DEV_LOGIN=1` 时可用，**不要在线上开启**）。
 
 ## MCP
 
@@ -84,6 +107,9 @@ REST API 也接受同样的 `Authorization: Bearer` 令牌，方便写脚本。
 worker/        Cloudflare Worker
   index.ts     路由 + cron
   auth.ts      Telegram OIDC、会话、令牌
+  access.ts    准入：群成员 / 白名单 / 审批
+  telegram.ts  Bot API（查群成员、发审批消息、webhook）
+  webhook.ts   Telegram webhook：审批按钮、/chatid
   links.ts     Google / 食べログ 链接解析与评分
   service.ts   店铺 / 点评 / 照片业务逻辑（REST 与 MCP 共用）
   mcp.ts       MCP（Streamable HTTP，无状态）

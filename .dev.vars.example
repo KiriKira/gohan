@@ -2,3 +2,7 @@
 TELEGRAM_CLIENT_SECRET=
 GOOGLE_MAPS_API_KEY=
 DEV_LOGIN=1
+# Optional, to try the group check / approval flow locally
+TELEGRAM_BOT_TOKEN=
+TELEGRAM_GROUP_ID=
+ALLOWED_TELEGRAM_IDS=
