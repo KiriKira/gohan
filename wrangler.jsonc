@@ -6,6 +6,9 @@
   "compatibility_flags": ["nodejs_compat"],
   // Custom domain: Workers Builds creates the DNS record and the certificate on deploy.
   "routes": [{ "pattern": "gohan.openkiri.zip", "custom_domain": true }],
+  // Only serve the custom domain: workers.dev and preview URLs bypass the zone WAF rules.
+  "workers_dev": false,
+  "preview_urls": false,
   "observability": { "enabled": true },
   "assets": {
     "not_found_handling": "single-page-application",
@@ -33,7 +36,7 @@
     // everyone else needs approval from a group admin. Send /chatid in the group to get it.
     "TELEGRAM_GROUP_ID": "-1001283715476",
     // Optional: post approval requests to another chat instead of the group
-    "TELEGRAM_NOTIFY_CHAT_ID": "",
+    "TELEGRAM_NOTIFY_CHAT_ID": "445203219",
     // Manual whitelist: comma separated Telegram user ids that are always allowed
     "ALLOWED_TELEGRAM_IDS": "",
     // Extra approvers besides the group's admins
