@@ -31,7 +31,7 @@
     "TELEGRAM_CLIENT_ID": "",
     // The friends group's chat id (e.g. -1001234567890). Members are let in automatically,
     // everyone else needs approval from a group admin. Send /chatid in the group to get it.
-    "TELEGRAM_GROUP_ID": "",
+    "TELEGRAM_GROUP_ID": "-1001283715476",
     // Optional: post approval requests to another chat instead of the group
     "TELEGRAM_NOTIFY_CHAT_ID": "",
     // Manual whitelist: comma separated Telegram user ids that are always allowed
