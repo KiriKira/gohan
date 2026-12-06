@@ -30,6 +30,8 @@ export interface Env {
   TOKEN_LIMITER?: RateLimit;
   /** Burst limiter for writes and photo uploads */
   WRITE_LIMITER?: RateLimit;
+  /** Browser Run: loads Tabelog pages, which refuse plain fetches from Cloudflare */
+  BROWSER?: BrowserRun;
 }
 
 export interface User {

@@ -21,7 +21,7 @@
 | 后端 | Cloudflare Workers（Static Assets）+ Hono |
 | 数据 | D1（SQLite），R2（照片） |
 | 登录 | Telegram Login（OIDC），`jose` 校验 id_token |
-| 外部评分 | Google Places API (New)，食べログ 页面解析（JSON-LD） |
+| 外部评分 | Google Places API (New)，食べログ 页面解析（JSON-LD，经 Browser Run 抓取） |
 
 ## 部署
 
@@ -178,6 +178,7 @@ claude mcp add --transport http gohan https://<你的域名>/mcp --header "Autho
 | 每次请求 10 ms CPU、50 个外部子请求 | 图片走一次性上传链接直接 `curl`，不在 JSON 里传大段 base64（base64 最多 2 张、每张约 1.5 MB）；每次最多 6 个图片 URL；MCP 请求体上限 6 MB、批量最多 10 条；Cron 每小时只刷新 4 家 |
 | D1 每天 500 万行读 / 10 万行写 | 店铺列表按数据版本缓存在 Worker 内存里，重复搜索只读 1 行；每次计量只写 1 行；令牌的“上次使用时间”最多 10 分钟写一次；每人每天最多 150 次写入 |
 | R2 每月 100 万次写、10 GB 存储 | 每人每天最多 120 张照片；3 天没用上的上传自动清理；建议 agent 先把图缩到 2000 px 左右 |
+| Browser Run 每天 10 分钟浏览器时间 | 食べログ 拒绝 Workers 直接抓取（403），所以用 Browser Run 打开页面（关掉 JS 和图片，约 2 秒/页）。用量记在 D1，每天到 8 分钟就停；Cron 刷新只用前 4 分钟，给手动加店留余量 |
 | Google Places API 自己的计费 | 会查 Google / 食べログ 的调用每人每天 60 次、全站 300 次；建议再在 Google Cloud 控制台给 key 设每日配额 |
 
 另有每分钟的突发限制（Cloudflare Rate Limiting 绑定，按机房计数，所以只是近似值）：每人每分钟 60 次请求、15 次写入，带 `Authorization` 头的请求每个 IP 每分钟 60 次（有人拿瞎编的令牌狂刷时，超出部分在查库之前就被挡掉）。如果部署时 Cloudflare 提示不支持 `ratelimits`，删掉 `wrangler.jsonc` 里这一段即可，每日额度照常生效。
@@ -209,6 +210,7 @@ migrations/    D1 schema
 ## 已知限制
 
 - 「仅成员」能让被刷时每个请求都很便宜（不碰 D1/R2），但请求仍会计入 Worker 调用次数。想在 Worker 之前就挡住，请绑定自定义域名并在 Cloudflare 后台加一条 **WAF 速率限制规则**（例如对 `/api/*` 每 IP 每分钟 60 次）。前端静态文件不经过 Worker，不计次数。
-- 食べログ 没有公开 API，评分靠解析店铺页面；如果被限流或页面改版，会保留上一次的评分并在第二天重试。
+- 食べログ 没有公开 API，评分靠解析店铺页面。它会对 Cloudflare 的直接请求返回 403，所以 Worker 先直连、失败后用 Browser Run（`browser` 绑定，免费版可用，无需额外配置）。浏览器额度用完、被限流或页面改版时，会保留上一次的评分并稍后重试。
+- Google 链接支持：浏览器地址栏里的 `google.com/maps/place/店名/@纬度,经度…`、App「分享」得到的 `maps.app.goo.gl/…`、`?q=店名` / `?query=…&query_place_id=…` 这类链接。Worker 只展开短链接，不会去加载 Google Maps 页面本身（Google 会把数据中心来的请求跳到同意页 / 验证页），店名和坐标直接从链接里读，再用 Places API 搜索拿到评分。只有 `?cid=` 的链接读不出店名，这时请换成分享链接或直接搜店名。
 - 评分刷新是每小时一次 Cron，每次刷新最旧的 4 家（6 天以内刷新过的跳过），一天最多覆盖约 96 家。
 - 店铺的都道府県 / 市区町村 优先从 Google、食べログ 或地址里解析，都没有时才用 OpenStreetMap Nominatim 按坐标反查（每秒最多 1 次）。旧数据会在 Cron 和首页加载时逐步自动补全。

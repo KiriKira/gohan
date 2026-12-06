@@ -24,6 +24,9 @@
     }
   ],
   "r2_buckets": [{ "binding": "PHOTOS", "bucket_name": "gohan-photos" }],
+  // Browser Run: Tabelog answers 403 to plain fetches from Workers, so its pages are loaded in a
+  // headless browser (JS off, ~2 s each). Free plan: 10 browser minutes a day; the app stops at 8.
+  "browser": { "binding": "BROWSER" },
   "triggers": {
     // Hourly, small batches: refresh stale Google / Tabelog ratings, fill missing areas, clean up
     // unused uploads. Each run stays well inside the free plan per-invocation limits.
