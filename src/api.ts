@@ -25,6 +25,8 @@ export interface PlaceSummary {
   tabelog_url: string | null;
   tabelog_rating: number | null;
   tabelog_count: number | null;
+  /** A photo of the shop from Tabelog (external URL), used until friends post photos */
+  tabelog_image: string | null;
   ratings_updated_at: number | null;
   created_by: number | null;
   created_at: number;
@@ -73,6 +75,7 @@ export interface LinkInfo {
   tabelog_url?: string;
   tabelog_rating?: number | null;
   tabelog_count?: number | null;
+  tabelog_image?: string;
   /** Same-name shops on Tabelog when a Google link could not be matched to one */
   tabelog_candidates?: TabelogCandidate[];
   warnings: string[];
@@ -86,6 +89,7 @@ export interface TabelogCandidate {
   genre?: string;
   tabelog_rating: number | null;
   tabelog_count: number | null;
+  image?: string;
 }
 
 export interface Candidate {

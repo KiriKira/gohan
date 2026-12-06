@@ -22,6 +22,7 @@ export interface PlaceRow {
   tabelog_url: string | null;
   tabelog_rating: number | null;
   tabelog_count: number | null;
+  tabelog_image: string | null;
   ratings_updated_at: number | null;
   created_by: number | null;
   created_at: number;
@@ -246,8 +247,8 @@ export async function createPlace(env: Env, user: User, input: PlaceInput) {
   const hasRatings = info.google_rating !== undefined || info.tabelog_rating !== undefined;
   await env.DB.prepare(
     `INSERT INTO places (id, name, address, area, genre, lat, lng, google_url, google_place_id, google_rating, google_count,
-       tabelog_url, tabelog_rating, tabelog_count, ratings_updated_at, created_by, prefecture)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)`,
+       tabelog_url, tabelog_rating, tabelog_count, ratings_updated_at, created_by, prefecture, tabelog_image)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)`,
   )
     .bind(
       id,
@@ -267,6 +268,7 @@ export async function createPlace(env: Env, user: User, input: PlaceInput) {
       hasRatings ? now() : null,
       user.id,
       prefecture ?? null,
+      info.tabelog_image ?? null,
     )
     .run();
   await touch(env);
@@ -331,6 +333,7 @@ export async function updatePlace(env: Env, user: User, id: string, input: Place
       set("tabelog_url", t ? info.tabelog_url ?? null : null);
       set("tabelog_rating", t ? info.tabelog_rating ?? null : null);
       set("tabelog_count", t ? info.tabelog_count ?? null : null);
+      set("tabelog_image", t ? info.tabelog_image ?? null : null);
     }
     set("ratings_updated_at", now());
   }

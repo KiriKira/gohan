@@ -13,7 +13,7 @@ import {
   type GenreSel,
   type Node as DrillNode,
 } from "../filtering";
-import { VERDICT_META, VERDICTS, NO_VERDICT } from "../verdict";
+import { VERDICT_META, VERDICTS, NO_VERDICT, type Verdict } from "../verdict";
 import { areaName, t } from "../i18n";
 
 interface Props {
@@ -34,7 +34,7 @@ type Suggestion =
 
 export function TopBar({ places, filters, setFilters, onRoll, rolling, onOpenPlace, onHome, locked }: Props) {
   const [focused, setFocused] = useState(false);
-  const [open, setOpen] = useState<"area" | "genre" | null>(null);
+  const [open, setOpen] = useState<"area" | "genre" | "verdict" | null>(null);
   const [active, setActive] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const rootRef = useRef<HTMLElement>(null);
@@ -230,24 +230,14 @@ export function TopBar({ places, filters, setFilters, onRoll, rolling, onOpenPla
             onClick={() => setOpen(open === "genre" ? null : "genre")}
             onClear={() => setFilters({ genre: null })}
           />
-          <span className="chip-sep" />
-          {VERDICTS.map((v) => {
-            const m = VERDICT_META[v];
-            const n = places.filter((p) => p.verdict === v).length;
-            return (
-              <button
-                key={v}
-                className={`chip glass ${filters.verdict === v ? "on" : ""}`}
-                style={{ "--c": m.color } as React.CSSProperties}
-                onClick={() => setFilters({ verdict: filters.verdict === v ? null : v })}
-              >
-                <i className="vdot" aria-hidden />
-                <span>{m.emoji}</span>
-                {m.label}
-                {n > 0 && <small>{n}</small>}
-              </button>
-            );
-          })}
+          <FilterChip
+            icon={filters.verdict ? VERDICT_META[filters.verdict].emoji : "⭐"}
+            placeholder={t("评价")}
+            value={filters.verdict ? VERDICT_META[filters.verdict].label : null}
+            open={open === "verdict"}
+            onClick={() => setOpen(open === "verdict" ? null : "verdict")}
+            onClear={() => setFilters({ verdict: null })}
+          />
         </div>
       )}
 
@@ -257,6 +247,28 @@ export function TopBar({ places, filters, setFilters, onRoll, rolling, onOpenPla
           sel={filters.area}
           onChange={(area) => setFilters({ area })}
           onDone={() => setOpen(null)}
+        />
+      )}
+      {open === "verdict" && (
+        <Drill
+          crumbs={[{ label: t("全部评价"), onClick: () => setFilters({ verdict: null }) }]}
+          nodes={VERDICTS.map((v) => ({
+            id: v,
+            label: VERDICT_META[v].label,
+            emoji: VERDICT_META[v].emoji,
+            count: places.filter((p) => p.verdict === v).length,
+          }))}
+          selected={filters.verdict ?? undefined}
+          depthKey="v"
+          direction="down"
+          leaf
+          onPick={(n) => {
+            if (filters.verdict === n.id) setFilters({ verdict: null });
+            else {
+              setFilters({ verdict: n.id as Verdict });
+              setTimeout(() => setOpen(null), 420);
+            }
+          }}
         />
       )}
       {open === "genre" && (

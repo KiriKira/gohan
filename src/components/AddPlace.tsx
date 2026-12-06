@@ -3,6 +3,7 @@ import { api, fmtCount, type Candidate, type LinkInfo } from "../api";
 import { navigate } from "../router";
 import { GENRE_NAMES } from "../genres";
 import { t } from "../i18n";
+import { ExtImg } from "./ExtImg";
 
 type Mode = "link" | "search" | "manual";
 
@@ -240,10 +241,13 @@ export function AddPlace({ googleEnabled, mapCenter, pickLocation, onCreated, to
               {info.tabelog_candidates.map((c) => (
                 <div key={c.tabelog_url} className="tabelog-cand">
                   <button className="grow" onClick={() => setTabelog(c.tabelog_url)}>
-                    <b>{c.name}</b>
-                    <small>
-                      {[c.station, c.tabelog_rating != null ? `★${c.tabelog_rating.toFixed(2)}` : null].filter(Boolean).join(" · ")}
-                    </small>
+                    <ExtImg src={c.image} className="cand-thumb" />
+                    <span className="cand-text">
+                      <b>{c.name}</b>
+                      <small>
+                        {[c.station, c.tabelog_rating != null ? `★${c.tabelog_rating.toFixed(2)}` : null].filter(Boolean).join(" · ")}
+                      </small>
+                    </span>
                   </button>
                   <a href={c.tabelog_url} target="_blank" rel="noreferrer" aria-label={t("在食べログ 打开")}>
                     ↗

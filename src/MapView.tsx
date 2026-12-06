@@ -87,6 +87,11 @@ function toGeoJSON(places: PlaceSummary[]) {
   };
 }
 
+function labelsName(field: unknown): boolean {
+  const f = JSON.stringify(field ?? "");
+  return /name/.test(f) && !/ref/.test(f);
+}
+
 /** Warm up the neutral positron basemap so it feels like paper. */
 function tintBasemap(map: MLMap) {
   for (const layer of map.getStyle().layers ?? []) {
@@ -97,8 +102,9 @@ function tintBasemap(map: MLMap) {
       else if (layer.type === "fill" && /park|landcover|wood|grass/.test(id)) map.setPaintProperty(id, "fill-color", "#e2e9d6");
       else if (layer.type === "fill" && /building/.test(id)) map.setPaintProperty(id, "fill-color", "#ebe5da");
       else if (layer.type === "line" && /water|river/.test(id)) map.setPaintProperty(id, "line-color", "#bcd3da");
-      else if (layer.type === "symbol" && layer.layout && "text-field" in layer.layout) {
-        // Prefer Japanese names on a map of Japan
+      else if (layer.type === "symbol" && labelsName(layer.layout?.["text-field"])) {
+        // Prefer Japanese names on a map of Japan. Only name labels: road shields show the
+        // route number ({ref}) on a box sized for it, and get empty or clipped boxes otherwise.
         map.setLayoutProperty(
           id,
           "text-field",
