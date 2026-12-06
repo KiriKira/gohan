@@ -15,6 +15,10 @@ interface Props {
 
 const isGoogle = (s: string) => /(google\.[a-z.]+\/maps|maps\.app\.goo\.gl|goo\.gl\/maps|maps\.google\.)/i.test(s);
 const isTabelog = (s: string) => /tabelog\.com/i.test(s);
+const tabelogSearchUrl = (name: string) => {
+  const kw = encodeURIComponent(name);
+  return `https://tabelog.com/rstLst/?vs=1&sa=&sk=${kw}&sw=${kw}`;
+};
 
 export function AddPlace({ googleEnabled, mapCenter, pickLocation, onCreated, toast }: Props) {
   const [mode, setMode] = useState<Mode>("link");
@@ -213,6 +217,40 @@ export function AddPlace({ googleEnabled, mapCenter, pickLocation, onCreated, to
               {w}
             </p>
           ))}
+          {mode === "link" && !isTabelog(tabelog) && info?.tabelog_url && (
+            <p className="muted small">
+              已自动关联食べログ：
+              <a href={info.tabelog_url} target="_blank" rel="noreferrer">
+                打开看看 ↗
+              </a>
+              （不对的话把正确的链接贴到上面）
+            </p>
+          )}
+          {mode === "link" && !isTabelog(tabelog) && !info?.tabelog_url && !!info?.name && (
+            <p className="muted small">
+              <a href={tabelogSearchUrl(info.name)} target="_blank" rel="noreferrer">
+                去食べログ 搜「{info.name}」↗
+              </a>
+              ，找到后把店铺链接贴到上面
+            </p>
+          )}
+          {mode === "link" && !isTabelog(tabelog) && !!info?.tabelog_candidates?.length && (
+            <div className="tabelog-cands">
+              {info.tabelog_candidates.map((c) => (
+                <div key={c.tabelog_url} className="tabelog-cand">
+                  <button className="grow" onClick={() => setTabelog(c.tabelog_url)}>
+                    <b>{c.name}</b>
+                    <small>
+                      {[c.station, c.tabelog_rating != null ? `★${c.tabelog_rating.toFixed(2)}` : null].filter(Boolean).join(" · ")}
+                    </small>
+                  </button>
+                  <a href={c.tabelog_url} target="_blank" rel="noreferrer" aria-label="在食べログ 打开">
+                    ↗
+                  </a>
+                </div>
+              ))}
+            </div>
+          )}
           <label className="field">
             <span>店名</span>
             <input value={form.name} placeholder="一蘭 渋谷店" onChange={(e) => setForm({ ...form, name: e.target.value })} />

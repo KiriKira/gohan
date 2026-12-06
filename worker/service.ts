@@ -307,10 +307,15 @@ export async function updatePlace(env: Env, user: User, id: string, input: Place
   const t = input.tabelog_url !== undefined ? clean(input.tabelog_url, 2000) ?? null : undefined;
   checkLinks(g, t);
   if ((g !== undefined && g !== cur.google_url) || (t !== undefined && t !== cur.tabelog_url)) {
-    const info = await resolveLinks(env, {
-      google_url: g !== undefined && g !== cur.google_url ? g : null,
-      tabelog_url: t !== undefined && t !== cur.tabelog_url ? t : null,
-    });
+    const info = await resolveLinks(
+      env,
+      {
+        google_url: g !== undefined && g !== cur.google_url ? g : null,
+        tabelog_url: t !== undefined && t !== cur.tabelog_url ? t : null,
+      },
+      // Editing links is explicit: don't attach a Tabelog page the editor didn't ask for
+      { autoTabelog: false },
+    );
     if (g !== undefined && g !== cur.google_url) {
       set("google_url", g ? info.google_url ?? g : null);
       set("google_place_id", g ? info.google_place_id ?? null : null);

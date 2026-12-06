@@ -53,7 +53,7 @@ const TOOLS = [
   {
     name: "lookup_link",
     description:
-      "Preview what a Google Maps or Tabelog link resolves to (name, address, coordinates, ratings) without saving. Also tells whether it is already on the list.",
+      "Preview what a Google Maps or Tabelog link resolves to (name, address, coordinates, ratings) without saving. Also tells whether it is already on the list. A Tabelog link is matched to its Google place, and a Google link to its Tabelog page; when a chain has several same-name Tabelog branches and none clearly fits, they come back as tabelog_candidates: pass the right tabelog_url to add_place.",
     inputSchema: { type: "object", properties: { url: { type: "string" } }, required: ["url"] },
     annotations: { readOnlyHint: true },
   },
@@ -70,7 +70,7 @@ const TOOLS = [
   {
     name: "add_place",
     description:
-      "Add a restaurant. Prefer giving google_maps_url and/or tabelog_url: name, location and public ratings are filled in automatically. Without links, name + lat + lng are required. Returns the existing place if it's already on the list.",
+      "Add a restaurant. Prefer giving google_maps_url and/or tabelog_url: name, location and public ratings are filled in automatically, and one link is enough (the other site is looked up by name and location). Without links, name + lat + lng are required. Returns the existing place if it's already on the list.",
     inputSchema: {
       type: "object",
       properties: {
