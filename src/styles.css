@@ -1044,6 +1044,15 @@ textarea.body {
   color: var(--ink);
   box-shadow: var(--shadow-sm);
 }
+.lang-switch.compact {
+  width: 100%;
+  max-width: 300px;
+  margin: 18px auto 0 !important;
+}
+.lang-switch.compact button {
+  height: 30px;
+  font-size: 12.5px;
+}
 .resolving {
   font-size: 13px;
   color: var(--muted);

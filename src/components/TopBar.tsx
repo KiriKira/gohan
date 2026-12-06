@@ -14,6 +14,7 @@ import {
   type Node as DrillNode,
 } from "../filtering";
 import { VERDICT_META, VERDICTS, NO_VERDICT } from "../verdict";
+import { areaName, t } from "../i18n";
 
 interface Props {
   places: PlaceSummary[];
@@ -68,12 +69,12 @@ export function TopBar({ places, filters, setFilters, onRoll, rolling, onOpenPla
     // Areas that actually have places
     for (const r of REGIONS) {
       const n = places.filter((p) => PREFECTURES.find((x) => x.name === p.prefecture)?.region === r.key).length;
-      if (n && hit(r.name, ...r.aliases)) out.push({ kind: "area", sel: { region: r.key }, label: r.name, sub: `${n} 家` });
+      if (n && hit(r.name, areaName(r.name), ...r.aliases)) out.push({ kind: "area", sel: { region: r.key }, label: areaName(r.name), sub: t("{n} 家", { n }) });
     }
     for (const pref of PREFECTURES) {
       const n = places.filter((p) => p.prefecture === pref.name).length;
       if (n && hit(pref.name, ...pref.aliases))
-        out.push({ kind: "area", sel: { region: pref.region, prefecture: pref.name }, label: pref.name, sub: `${n} 家` });
+        out.push({ kind: "area", sel: { region: pref.region, prefecture: pref.name }, label: areaName(pref.name), sub: t("{n} 家", { n }) });
     }
     const cities = new Map<string, { pref: string; n: number }>();
     for (const p of places) {
@@ -85,15 +86,15 @@ export function TopBar({ places, filters, setFilters, onRoll, rolling, onOpenPla
     for (const [k, { pref, n }] of cities) {
       const city = k.split("|")[1];
       const region = PREFECTURES.find((x) => x.name === pref)?.region;
-      if (region && hit(city)) out.push({ kind: "area", sel: { region, prefecture: pref, city }, label: city, sub: `${pref} · ${n} 家` });
+      if (region && hit(city)) out.push({ kind: "area", sel: { region, prefecture: pref, city }, label: city, sub: `${areaName(pref)} · ${t("{n} 家", { n })}` });
     }
     const areas = out.splice(0).slice(0, 4);
     const genres: Suggestion[] = [];
     for (const grp of GENRE_GROUPS) {
-      if (hit(grp.name, ...(grp.aliases ?? []))) genres.push({ kind: "genre", sel: { group: grp.key }, label: grp.name, sub: "大类", emoji: grp.emoji });
+      if (hit(grp.name, t(grp.name), ...(grp.aliases ?? []))) genres.push({ kind: "genre", sel: { group: grp.key }, label: t(grp.name), sub: t("大类"), emoji: grp.emoji });
       for (const gen of grp.genres) {
-        if (hit(gen.name, ...gen.keywords, ...(gen.aliases ?? [])))
-          genres.push({ kind: "genre", sel: { group: grp.key, genre: gen.key }, label: gen.name, sub: grp.name, emoji: grp.emoji });
+        if (hit(gen.name, t(gen.name), ...gen.keywords, ...(gen.aliases ?? [])))
+          genres.push({ kind: "genre", sel: { group: grp.key, genre: gen.key }, label: t(gen.name), sub: t(grp.name), emoji: grp.emoji });
       }
     }
     const shops: Suggestion[] = places
@@ -128,7 +129,7 @@ export function TopBar({ places, filters, setFilters, onRoll, rolling, onOpenPla
           ref={inputRef}
           type="search"
           enterKeyHint="search"
-          placeholder={locked ? "Go飯" : "搜店名、地区、类型…"}
+          placeholder={locked ? "Go飯" : t("搜店名、地区、类型…")}
           disabled={locked}
           value={filters.query}
           onFocus={() => {
@@ -155,7 +156,7 @@ export function TopBar({ places, filters, setFilters, onRoll, rolling, onOpenPla
           }}
         />
         {filters.query && (
-          <button className="clear" onMouseDown={(e) => e.preventDefault()} onClick={() => setFilters({ query: "" })} aria-label="清空">
+          <button className="clear" onMouseDown={(e) => e.preventDefault()} onClick={() => setFilters({ query: "" })} aria-label={t("清空")}>
             ✕
           </button>
         )}
@@ -167,8 +168,8 @@ export function TopBar({ places, filters, setFilters, onRoll, rolling, onOpenPla
               inputRef.current?.blur();
               onRoll();
             }}
-            title="随便来一家"
-            aria-label="随便来一家"
+            title={t("随便来一家")}
+            aria-label={t("随便来一家")}
           >
             <ShuffleIcon />
             <span className="dice-label">Go飯食べた？</span>
@@ -215,7 +216,7 @@ export function TopBar({ places, filters, setFilters, onRoll, rolling, onOpenPla
         <div className="chips">
           <FilterChip
             icon="📍"
-            placeholder="地区"
+            placeholder={t("地区")}
             value={filters.area ? areaLabel(filters.area) : null}
             open={open === "area"}
             onClick={() => setOpen(open === "area" ? null : "area")}
@@ -223,7 +224,7 @@ export function TopBar({ places, filters, setFilters, onRoll, rolling, onOpenPla
           />
           <FilterChip
             icon="🍽️"
-            placeholder="类型"
+            placeholder={t("类型")}
             value={filters.genre ? genreLabel(filters.genre) : null}
             open={open === "genre"}
             onClick={() => setOpen(open === "genre" ? null : "genre")}
@@ -279,7 +280,7 @@ function FilterChip(props: { icon: string; placeholder: string; value: string | 
         <span
           className="fc-x"
           role="button"
-          aria-label="清除"
+          aria-label={t("清除")}
           onClick={(e) => {
             e.stopPropagation();
             props.onClear();
@@ -331,7 +332,7 @@ function Drill({
         ))}
       </nav>
       <div className={`drill-grid ${direction} ${leaf ? "leaf" : ""}`} key={depthKey}>
-        {nodes.length === 0 && <span className="muted small">这一层还没有店</span>}
+        {nodes.length === 0 && <span className="muted small">{t("这一层还没有店")}</span>}
         {nodes.map((n, i) => (
           <button
             key={n.id}
@@ -364,10 +365,10 @@ function AreaPicker({ places, sel, onChange, onDone }: { places: PlaceSummary[];
   const parent: AreaSel | null = sel?.city ? { region: sel.region, prefecture: sel.prefecture } : sel;
   const { level, nodes } = areaChildren(places, parent);
   const dir = useDirection(level);
-  const regionName = REGIONS.find((r) => r.key === sel?.region)?.name;
-  const crumbs: Crumb[] = [{ label: "全日本", onClick: () => onChange(null) }];
+  const regionName = areaName(REGIONS.find((r) => r.key === sel?.region)?.name);
+  const crumbs: Crumb[] = [{ label: t("全日本"), onClick: () => onChange(null) }];
   if (sel) crumbs.push({ label: regionName!, onClick: () => onChange({ region: sel.region }) });
-  if (sel?.prefecture) crumbs.push({ label: sel.prefecture, onClick: () => onChange({ region: sel.region, prefecture: sel.prefecture }) });
+  if (sel?.prefecture) crumbs.push({ label: areaName(sel.prefecture), onClick: () => onChange({ region: sel.region, prefecture: sel.prefecture }) });
   if (sel?.city) crumbs.push({ label: sel.city, onClick: () => {} });
   const selected = level === 0 ? undefined : level === 1 ? undefined : sel?.city;
   return (
@@ -396,8 +397,8 @@ function GenrePicker({ places, sel, onChange, onDone }: { places: PlaceSummary[]
   const { level, nodes } = genreChildren(places, parent);
   const dir = useDirection(level);
   const grp = GENRE_GROUPS.find((x) => x.key === sel?.group);
-  const crumbs: Crumb[] = [{ label: "全部类型", onClick: () => onChange(null) }];
-  if (sel && grp) crumbs.push({ label: `${grp.emoji} ${grp.name}`, onClick: () => onChange({ group: sel.group }) });
+  const crumbs: Crumb[] = [{ label: t("全部类型"), onClick: () => onChange(null) }];
+  if (sel && grp) crumbs.push({ label: `${grp.emoji} ${t(grp.name)}`, onClick: () => onChange({ group: sel.group }) });
   if (sel?.genre) crumbs.push({ label: genreLabel(sel), onClick: () => {} });
   return (
     <Drill

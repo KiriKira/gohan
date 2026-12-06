@@ -16,6 +16,7 @@ setWorkerUrl(workerUrl);
 import type { PlaceSummary } from "./api";
 import { NO_VERDICT, VERDICT_META, type Verdict } from "./verdict";
 import { genreEmoji, mainGenre } from "./genres";
+import { lang, t } from "./i18n";
 
 const STYLE_URL = "https://tiles.openfreemap.org/styles/positron";
 const VIEW_KEY = "gohan:view";
@@ -98,7 +99,13 @@ function tintBasemap(map: MLMap) {
       else if (layer.type === "line" && /water|river/.test(id)) map.setPaintProperty(id, "line-color", "#bcd3da");
       else if (layer.type === "symbol" && layer.layout && "text-field" in layer.layout) {
         // Prefer Japanese names on a map of Japan
-        map.setLayoutProperty(id, "text-field", ["coalesce", ["get", "name:ja"], ["get", "name"]]);
+        map.setLayoutProperty(
+          id,
+          "text-field",
+          lang() === "en"
+            ? ["coalesce", ["get", "name:en"], ["get", "name:latin"], ["get", "name"]]
+            : ["coalesce", ["get", "name:ja"], ["get", "name"]],
+        );
       }
     } catch {
       /* layer without that property */
@@ -271,7 +278,7 @@ export function MapView({ places, selectedId, onSelect, padding, onReady }: Prop
             meMarker.current.setLngLat(ll).addTo(map);
             map.flyTo({ center: ll, zoom: Math.max(map.getZoom(), 15) });
           },
-          () => alert("无法获取位置"),
+          () => alert(t("无法获取位置")),
           { enableHighAccuracy: true, timeout: 10000 },
         );
       },
@@ -285,7 +292,7 @@ export function MapView({ places, selectedId, onSelect, padding, onReady }: Prop
           duration: animate ? 1100 : 0,
           essential: true,
           // gentle ease-in-out so the zoom reads as a single "glide"
-          easing: (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2),
+          easing: (x) => (x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2),
         });
       },
     });

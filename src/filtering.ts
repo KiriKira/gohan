@@ -1,6 +1,7 @@
 import type { PlaceSummary } from "./api";
 import { PREFECTURES, REGIONS, normalizeText, regionOf } from "../shared/jp";
 import { GENRE_GROUPS, genresOf, groupOfGenre } from "./genres";
+import { areaName, t } from "./i18n";
 import type { Verdict } from "./verdict";
 
 export interface AreaSel {
@@ -86,7 +87,7 @@ export function areaChildren(places: PlaceSummary[], sel: AreaSel | null): { lev
   if (!sel) {
     return {
       level: 0,
-      nodes: REGIONS.map((r) => ({ id: r.key, label: r.name, count: places.filter((p) => regionKeyOf(p) === r.key).length })),
+      nodes: REGIONS.map((r) => ({ id: r.key, label: areaName(r.name), count: places.filter((p) => regionKeyOf(p) === r.key).length })),
     };
   }
   const inRegion = places.filter((p) => regionKeyOf(p) === sel.region);
@@ -94,7 +95,7 @@ export function areaChildren(places: PlaceSummary[], sel: AreaSel | null): { lev
     return {
       level: 1,
       nodes: PREFECTURES.filter((x) => x.region === sel.region)
-        .map((x) => ({ id: x.name, label: x.name, count: inRegion.filter((p) => p.prefecture === x.name).length }))
+        .map((x) => ({ id: x.name, label: areaName(x.name), count: inRegion.filter((p) => p.prefecture === x.name).length }))
         .filter((n) => n.count > 0),
     };
   }
@@ -112,7 +113,7 @@ export function genreChildren(places: PlaceSummary[], sel: GenreSel | null): { l
       level: 0,
       nodes: GENRE_GROUPS.map((grp) => ({
         id: grp.key,
-        label: grp.name,
+        label: t(grp.name),
         emoji: grp.emoji,
         count: places.filter((p) => matchGenre(p, { group: grp.key })).length,
       })),
@@ -121,17 +122,17 @@ export function genreChildren(places: PlaceSummary[], sel: GenreSel | null): { l
   const grp = GENRE_GROUPS.find((x) => x.key === sel.group)!;
   return {
     level: 1,
-    nodes: grp.genres.map((x) => ({ id: x.key, label: x.name, count: places.filter((p) => genresOf(p.genre).has(x.key)).length })),
+    nodes: grp.genres.map((x) => ({ id: x.key, label: t(x.name), count: places.filter((p) => genresOf(p.genre).has(x.key)).length })),
   };
 }
 
 export function areaLabel(a: AreaSel) {
-  return a.city ?? a.prefecture ?? REGIONS.find((r) => r.key === a.region)?.name ?? "";
+  return a.city ?? areaName(a.prefecture) ?? areaName(REGIONS.find((r) => r.key === a.region)?.name) ?? "";
 }
 
 export function genreLabel(sel: GenreSel) {
   const grp = GENRE_GROUPS.find((x) => x.key === sel.group);
-  return sel.genre ? grp?.genres.find((x) => x.key === sel.genre)?.name ?? "" : grp?.name ?? "";
+  return t(sel.genre ? grp?.genres.find((x) => x.key === sel.genre)?.name ?? "" : grp?.name ?? "");
 }
 
 /* ---------- 随便: weighted random pick ---------- */

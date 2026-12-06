@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, compressImage, type Review } from "../api";
 import { navigate } from "../router";
 import { VERDICT_META, VERDICTS, type Verdict } from "../verdict";
+import { t } from "../i18n";
 
 interface Upload {
   key: string;
@@ -44,7 +45,7 @@ export function ReviewComposer({
         if (!live) return;
         setName(p.name);
         const r = p.reviews.find((x) => x.id === reviewId);
-        if (!r) return toast("这条点评不存在了");
+        if (!r) return toast(t("这条点评不存在了"));
         setOriginal(r);
         setVerdict(r.verdict);
         setBody(r.body);
@@ -91,10 +92,10 @@ export function ReviewComposer({
     try {
       if (editing) {
         await api.updateReview(reviewId!, { verdict, body, photo_ids: photoIds });
-        toast("已保存");
+        toast(t("已保存"));
       } else {
         await api.review(placeId, { verdict, body, photo_ids: photoIds });
-        toast(verdict ? "点评已发布" : "已发布，评价可以之后再补");
+        toast(verdict ? t("点评已发布") : t("已发布，评价可以之后再补"));
       }
       onPosted();
       navigate(`/p/${placeId}`, true);
@@ -121,17 +122,17 @@ export function ReviewComposer({
       onPaste={(e) => e.clipboardData.files.length && addFiles(e.clipboardData.files)}
     >
       <div className="detail-top">
-        <button className="icon-btn" onClick={() => navigate(`/p/${placeId}`)} aria-label="返回">
+        <button className="icon-btn" onClick={() => navigate(`/p/${placeId}`)} aria-label={t("返回")}>
           ←
         </button>
         <div className="grow composer-title">
-          <div className="muted small">{editing ? "编辑点评" : "点评"}</div>
+          <div className="muted small">{editing ? t("编辑点评") : t("点评")}</div>
           <div className="name">{name ?? placeName ?? "…"}</div>
         </div>
       </div>
 
       <h3 className="q">
-        这家店——<span className="muted small q-hint">{verdict ? "再点一次可以取消" : "还没想好可以先不选"}</span>
+        {t("这家店——")}<span className="muted small q-hint">{verdict ? t("再点一次可以取消") : t("还没想好可以先不选")}</span>
       </h3>
       <div className="verdicts" role="radiogroup">
         {VERDICTS.map((v) => {
@@ -155,7 +156,7 @@ export function ReviewComposer({
 
       <textarea
         className="body"
-        placeholder="点了什么？味道怎么样？排了多久？（可选）"
+        placeholder={t("点了什么？味道怎么样？排了多久？（可选）")}
         value={body}
         onChange={(e) => setBody(e.target.value)}
         rows={5}
@@ -165,7 +166,7 @@ export function ReviewComposer({
         {uploads.map((u) => (
           <div key={u.key} className={`up ${u.id ? "done" : u.error ? "err" : "loading"}`} title={u.error}>
             <img src={u.preview} alt="" />
-            <button className="up-x" onClick={() => setUploads((x) => x.filter((y) => y.key !== u.key))} aria-label="移除">
+            <button className="up-x" onClick={() => setUploads((x) => x.filter((y) => y.key !== u.key))} aria-label={t("移除")}>
               ✕
             </button>
           </div>
@@ -173,7 +174,7 @@ export function ReviewComposer({
         {uploads.length < MAX_PHOTOS && (
           <button className="up add" onClick={() => fileRef.current?.click()}>
             <span>＋</span>
-            <small>照片</small>
+            <small>{t("照片")}</small>
           </button>
         )}
         <input
@@ -191,20 +192,20 @@ export function ReviewComposer({
 
       <button className="btn primary block lg" disabled={empty || busy || pending || loading} onClick={submit}>
         {loading
-          ? "加载中…"
+          ? t("加载中…")
           : busy
-            ? "保存中…"
+            ? t("保存中…")
             : pending
-              ? "照片上传中…"
+              ? t("照片上传中…")
               : empty
-                ? "选个评价，或者写点什么、放几张图"
+                ? t("选个评价，或者写点什么、放几张图")
                 : editing
                   ? verdict
-                    ? `保存 · ${VERDICT_META[verdict].label}`
-                    : "保存（暂不评价）"
+                    ? `${t("保存")} · ${VERDICT_META[verdict].label}`
+                    : t("保存（暂不评价）")
                   : verdict
-                    ? `发布 · ${VERDICT_META[verdict].label}`
-                    : "先发布，评价以后再补"}
+                    ? `${t("发布")} · ${VERDICT_META[verdict].label}`
+                    : t("先发布，评价以后再补")}
       </button>
     </div>
   );

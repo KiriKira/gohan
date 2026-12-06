@@ -1,6 +1,7 @@
 import type { PlaceSummary } from "../api";
 import { fmtCount } from "../api";
 import { VERDICT_META, VERDICTS, NO_VERDICT, type Verdict } from "../verdict";
+import { t } from "../i18n";
 
 export function VerdictPill({ verdict, size = "md" }: { verdict: Verdict | null; size?: "sm" | "md" }) {
   const m = verdict ? VERDICT_META[verdict] : NO_VERDICT;
@@ -14,7 +15,7 @@ export function VerdictPill({ verdict, size = "md" }: { verdict: Verdict | null;
 
 export function ExternalRatings({ place, compact }: { place: Pick<PlaceSummary, "google_rating" | "google_count" | "google_url" | "tabelog_rating" | "tabelog_count" | "tabelog_url">; compact?: boolean }) {
   const g = place.google_rating;
-  const t = place.tabelog_rating;
+  const tl = place.tabelog_rating;
   if (compact) {
     return (
       <span className="ext-compact">
@@ -23,9 +24,9 @@ export function ExternalRatings({ place, compact }: { place: Pick<PlaceSummary, 
             <b>G</b> {g.toFixed(1)}
           </span>
         )}
-        {t != null && (
+        {tl != null && (
           <span className="ext-t">
-            <b>食</b> {t.toFixed(2)}
+            <b>食</b> {tl.toFixed(2)}
           </span>
         )}
       </span>
@@ -42,18 +43,18 @@ export function ExternalRatings({ place, compact }: { place: Pick<PlaceSummary, 
             <small>{fmtCount(place.google_count)}</small>
           </span>
         ) : (
-          <span className="ext-none">{place.google_url ? "暂无评分" : "未关联"}</span>
+          <span className="ext-none">{place.google_url ? t("暂无评分") : t("未关联")}</span>
         )}
       </a>
       <a className={`ext-card tabelog ${place.tabelog_url ? "" : "disabled"}`} href={place.tabelog_url ?? undefined} target="_blank" rel="noreferrer">
         <span className="ext-brand">食べログ</span>
-        {t != null ? (
+        {tl != null ? (
           <span className="ext-score">
-            {t.toFixed(2)}
+            {tl.toFixed(2)}
             <small>{fmtCount(place.tabelog_count)}</small>
           </span>
         ) : (
-          <span className="ext-none">{place.tabelog_url ? "暂无评分" : "未关联"}</span>
+          <span className="ext-none">{place.tabelog_url ? t("暂无评分") : t("未关联")}</span>
         )}
       </a>
     </div>

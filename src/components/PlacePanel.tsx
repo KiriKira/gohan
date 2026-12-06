@@ -5,6 +5,7 @@ import { Avatar, ExternalRatings, VerdictBar, VerdictPill } from "./Ratings";
 import { Lightbox } from "./Lightbox";
 import { GENRE_NAMES } from "../genres";
 import { PREFECTURES } from "../../shared/jp";
+import { areaName, t } from "../i18n";
 
 interface Props {
   id: string;
@@ -49,7 +50,7 @@ export function PlacePanel({ id, me, canPost, admin, version, onChanged, toast, 
         <div className="empty-emoji">🤔</div>
         <p>{error}</p>
         <button className="btn" onClick={() => navigate("/")}>
-          返回
+          {t("返回")}
         </button>
       </div>
     );
@@ -67,7 +68,7 @@ export function PlacePanel({ id, me, canPost, admin, version, onChanged, toast, 
     try {
       setPlace(await api.refresh(place.id));
       onChanged();
-      toast("评分已更新");
+      toast(t("评分已更新"));
     } catch (e) {
       toast((e as Error).message);
     } finally {
@@ -80,7 +81,7 @@ export function PlacePanel({ id, me, canPost, admin, version, onChanged, toast, 
     if (navigator.share) await navigator.share({ title: place.name, url }).catch(() => {});
     else {
       await navigator.clipboard.writeText(url);
-      toast("链接已复制");
+      toast(t("链接已复制"));
     }
   };
 
@@ -89,15 +90,15 @@ export function PlacePanel({ id, me, canPost, admin, version, onChanged, toast, 
   return (
     <div className="detail">
       <div className="detail-top">
-        <button className="icon-btn" onClick={() => navigate("/")} aria-label="返回">
+        <button className="icon-btn" onClick={() => navigate("/")} aria-label={t("返回")}>
           ←
         </button>
         <div className="grow" />
-        <button className="icon-btn" onClick={share} aria-label="分享" title="分享">
+        <button className="icon-btn" onClick={share} aria-label={t("分享")} title={t("分享")}>
           ⤴
         </button>
         {canEdit && (
-          <button className="icon-btn" onClick={() => setEditing((x) => !x)} aria-label="编辑店铺信息" title="编辑店铺信息">
+          <button className="icon-btn" onClick={() => setEditing((x) => !x)} aria-label={t("编辑店铺信息")} title={t("编辑店铺信息")}>
             ✎
           </button>
         )}
@@ -116,7 +117,7 @@ export function PlacePanel({ id, me, canPost, admin, version, onChanged, toast, 
       <header className="detail-head">
         <h1>{place.name}</h1>
         <div className="muted">
-          {[place.genre, [place.prefecture, place.area].filter(Boolean).join(" ")].filter(Boolean).join(" · ")}
+          {[place.genre, [areaName(place.prefecture), place.area].filter(Boolean).join(" ")].filter(Boolean).join(" · ")}
         </div>
         {place.address && <div className="addr">{place.address}</div>}
       </header>
@@ -128,11 +129,11 @@ export function PlacePanel({ id, me, canPost, admin, version, onChanged, toast, 
             canDelete
               ? async () => {
                   const n = place.reviews.length;
-                  if (!confirm(n ? `删除这家店和它的 ${n} 条点评（含照片）？不能恢复。` : "删除这家店？")) return;
+                  if (!confirm(n ? t("删除这家店和它的 {n} 条点评（含照片）？不能恢复。", { n }) : t("删除这家店？"))) return;
                   try {
                     await api.deletePlace(place.id);
                     onChanged();
-                    toast("已删除");
+                    toast(t("已删除"));
                     navigate("/", true);
                   } catch (e) {
                     toast((e as Error).message);
@@ -145,7 +146,7 @@ export function PlacePanel({ id, me, canPost, admin, version, onChanged, toast, 
             if (p) {
               setPlace(p);
               onChanged();
-              toast("已保存");
+              toast(t("已保存"));
             }
           }}
           toast={toast}
@@ -155,21 +156,21 @@ export function PlacePanel({ id, me, canPost, admin, version, onChanged, toast, 
           <ExternalRatings place={place} />
           <div className="detail-actions">
             <a className="btn" href={directions} target="_blank" rel="noreferrer">
-              🧭 导航
+              {t("🧭 导航")}
             </a>
             {(place.google_place_id || place.tabelog_url) && canPost && (
               <button className="btn" onClick={refresh} disabled={busy}>
-                {busy ? "更新中…" : "↻ 刷新评分"}
+                {busy ? t("更新中…") : t("↻ 刷新评分")}
               </button>
             )}
-            {place.ratings_updated_at && <span className="muted small">评分更新于 {timeAgo(place.ratings_updated_at)}</span>}
+            {place.ratings_updated_at && <span className="muted small">{t("评分更新于 {time}", { time: timeAgo(place.ratings_updated_at) })}</span>}
           </div>
         </>
       )}
 
       <section className="friends">
         <div className="section-head">
-          <h2>朋友们怎么说</h2>
+          <h2>{t("朋友们怎么说")}</h2>
           {place.verdict && <VerdictPill verdict={place.verdict} />}
         </div>
         <VerdictBar counts={place.counts} />
@@ -177,24 +178,24 @@ export function PlacePanel({ id, me, canPost, admin, version, onChanged, toast, 
         {me && canPost ? (
           mine && !mine.verdict ? (
             <button className="btn primary block" onClick={() => navigate(`/p/${place.id}/review/${mine.id}`)}>
-              ✍️ 补上评价
+              {t("✍️ 补上评价")}
             </button>
           ) : (
             <button className="btn primary block" onClick={() => navigate(`/p/${place.id}/review`)}>
-              {mine ? "再记一次" : "✍️ 写点评"}
+              {mine ? t("再记一次") : t("✍️ 写点评")}
             </button>
           )
         ) : me ? (
           <button className="btn block" disabled>
-            ⏳ 审批通过后就能点评
+            {t("⏳ 审批通过后就能点评")}
           </button>
         ) : (
           <a className="btn tg block" href={loginUrl()}>
-            用 Telegram 登录后点评
+            {t("用 Telegram 登录后点评")}
           </a>
         )}
 
-        {place.reviews.length === 0 && <p className="muted center pad">还没有人点评，来当第一个吧</p>}
+        {place.reviews.length === 0 && <p className="muted center pad">{t("还没有人点评，来当第一个吧")}</p>}
         <ul className="reviews">
           {place.reviews.map((r) => {
             const photos = r.photos.map((p) => p.url);
@@ -206,7 +207,7 @@ export function PlacePanel({ id, me, canPost, admin, version, onChanged, toast, 
                     <div className="review-name">{r.user.name}</div>
                     <div className="muted small">
                       {timeAgo(r.created_at)}
-                      {r.updated_at - r.created_at > 60 && " · 已编辑"}
+                      {r.updated_at - r.created_at > 60 && t(" · 已编辑")}
                     </div>
                   </div>
                   <VerdictPill verdict={r.verdict} size="sm" />
@@ -225,12 +226,12 @@ export function PlacePanel({ id, me, canPost, admin, version, onChanged, toast, 
                 {me?.id === r.user.id && canPost && (
                   <div className="review-actions">
                     <button className="link small" onClick={() => navigate(`/p/${place.id}/review/${r.id}`)}>
-                      {r.verdict ? "编辑" : "补评价 / 编辑"}
+                      {r.verdict ? t("编辑") : t("补评价 / 编辑")}
                     </button>
                     <button
                       className="link danger small"
                       onClick={async () => {
-                        if (!confirm("删除这条点评和它的照片？")) return;
+                        if (!confirm(t("删除这条点评和它的照片？"))) return;
                         try {
                           await api.deleteReview(r.id);
                           setPlace(await api.place(place.id));
@@ -240,7 +241,7 @@ export function PlacePanel({ id, me, canPost, admin, version, onChanged, toast, 
                         }
                       }}
                     >
-                      删除
+                      {t("删除")}
                     </button>
                   </div>
                 )}
@@ -251,7 +252,7 @@ export function PlacePanel({ id, me, canPost, admin, version, onChanged, toast, 
       </section>
       {place.creator && (
         <p className="muted small center pad">
-          由 {place.creator.name} 添加于 {timeAgo(place.created_at)}
+          {t("由 {name} 添加于 {time}", { name: place.creator.name, time: timeAgo(place.created_at) })}
         </p>
       )}
       {lb && <Lightbox photos={lb.photos} start={lb.i} onClose={() => setLb(null)} />}
@@ -301,9 +302,9 @@ function EditPlace({
         }
       }}
     >
-      {field("name", "店名")}
+      {field("name", t("店名"))}
       <label className="field">
-        <span>类型</span>
+        <span>{t("类型")}</span>
         <input list="genre-list-edit" value={f.genre} placeholder="ラーメン" onChange={(e) => setF({ ...f, genre: e.target.value })} />
         <datalist id="genre-list-edit">
           {GENRE_NAMES.map((g) => (
@@ -313,32 +314,32 @@ function EditPlace({
       </label>
       <div className="row2">
         <label className="field">
-          <span>都道府県</span>
+          <span>{t("都道府県")}</span>
           <select value={f.prefecture} onChange={(e) => setF({ ...f, prefecture: e.target.value })}>
             <option value="">—</option>
             {PREFECTURES.map((p) => (
               <option key={p.name} value={p.name}>
-                {p.name}
+                {areaName(p.name)}
               </option>
             ))}
           </select>
         </label>
-        {field("area", "市区町村", "新宿区")}
+        {field("area", t("市区町村"), "新宿区")}
       </div>
-      {field("address", "地址")}
-      {field("google_url", "Google Maps 链接", "https://maps.app.goo.gl/…")}
-      {field("tabelog_url", "食べログ 链接", "https://tabelog.com/…")}
+      {field("address", t("地址"))}
+      {field("google_url", t("Google Maps 链接"), "https://maps.app.goo.gl/…")}
+      {field("tabelog_url", t("食べログ 链接"), "https://tabelog.com/…")}
       <div className="row-end">
         {onDelete && (
           <button type="button" className="link danger small grow-left" onClick={onDelete}>
-            删除这家店
+            {t("删除这家店")}
           </button>
         )}
         <button type="button" className="btn ghost" onClick={() => onDone()}>
-          取消
+          {t("取消")}
         </button>
         <button className="btn primary" disabled={busy}>
-          {busy ? "保存中…" : "保存"}
+          {busy ? t("保存中…") : t("保存")}
         </button>
       </div>
     </form>

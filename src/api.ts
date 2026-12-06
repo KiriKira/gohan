@@ -1,4 +1,5 @@
 import type { Verdict } from "./verdict";
+import { lang, locale, t } from "./i18n";
 
 export interface User {
   id: number;
@@ -135,7 +136,8 @@ export class ApiError extends Error {
 }
 
 async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const init: RequestInit = { method, credentials: "same-origin", headers: {} };
+  // x-lang: the Worker translates error messages and link warnings
+  const init: RequestInit = { method, credentials: "same-origin", headers: { "x-lang": lang() } };
   if (body instanceof FormData) init.body = body;
   else if (body !== undefined) {
     init.body = JSON.stringify(body);
@@ -143,7 +145,7 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
   }
   const res = await fetch(path, init);
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new ApiError(res.status, (data as { error?: string }).error ?? `请求失败 (${res.status})`);
+  if (!res.ok) throw new ApiError(res.status, (data as { error?: string }).error ?? t("请求失败 ({status})", { status: res.status }));
   return data as T;
 }
 
@@ -219,15 +221,16 @@ export async function compressImage(file: File, maxEdge = 2048): Promise<{ blob:
 
 export function timeAgo(ts: number) {
   const s = Date.now() / 1000 - ts;
-  if (s < 60) return "刚刚";
-  if (s < 3600) return `${Math.floor(s / 60)} 分钟前`;
-  if (s < 86400) return `${Math.floor(s / 3600)} 小时前`;
-  if (s < 86400 * 30) return `${Math.floor(s / 86400)} 天前`;
-  const d = new Date(ts * 1000);
-  return `${d.getFullYear()}.${d.getMonth() + 1}.${d.getDate()}`;
+  if (s < 60) return t("刚刚");
+  const rtf = new Intl.RelativeTimeFormat(locale(), { numeric: "auto" });
+  if (s < 3600) return rtf.format(-Math.floor(s / 60), "minute");
+  if (s < 86400) return rtf.format(-Math.floor(s / 3600), "hour");
+  if (s < 86400 * 30) return rtf.format(-Math.floor(s / 86400), "day");
+  return new Date(ts * 1000).toLocaleDateString(locale(), { year: "numeric", month: "numeric", day: "numeric" });
 }
 
 export function fmtCount(n: number | null) {
   if (n == null) return "";
-  return n >= 10000 ? `${(n / 10000).toFixed(1)}万` : n.toLocaleString();
+  // 1.2万 in Chinese / Japanese, 12K in English
+  return n >= 10000 ? new Intl.NumberFormat(locale(), { notation: "compact", maximumFractionDigits: 1 }).format(n) : n.toLocaleString(locale());
 }
