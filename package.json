@@ -16,6 +16,7 @@
     "cf-typegen": "wrangler types worker/env.d.ts --env-interface Env"
   },
   "dependencies": {
+    "@jsquash/avif": "^2.1.1",
     "hono": "^4.13.23",
     "jose": "^6.3.0",
     "maplibre-gl": "^6.21.0",
