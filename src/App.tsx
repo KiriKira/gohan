@@ -398,9 +398,8 @@ export function App() {
             <LocateIcon />
           </button>
           {route.view !== "add" && (
-            <button className="fab" onClick={() => requireLogin("/add")}>
-              <span className="plus">＋</span>
-              <span>记一家</span>
+            <button className="fab" onClick={() => requireLogin("/add")} title="记一家" aria-label="记一家">
+              <PlusIcon />
             </button>
           )}
         </div>
@@ -493,6 +492,14 @@ function LocateIcon() {
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden>
       <circle cx="12" cy="12" r="4" />
       <path d="M12 2v3M12 19v3M2 12h3M19 12h3" />
+    </svg>
+  );
+}
+
+function PlusIcon() {
+  return (
+    <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" aria-hidden>
+      <path d="M12 5v14M5 12h14" />
     </svg>
   );
 }

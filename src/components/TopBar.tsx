@@ -7,8 +7,6 @@ import {
   areaLabel,
   genreChildren,
   genreLabel,
-  matchArea,
-  matchGenre,
   searchText,
   type AreaSel,
   type Filters,
@@ -172,7 +170,7 @@ export function TopBar({ places, filters, setFilters, onRoll, rolling, onOpenPla
             title="随便来一家"
             aria-label="随便来一家"
           >
-            <DiceIcon />
+            <ShuffleIcon />
             <span className="dice-label">Go飯食べた？</span>
           </button>
         )}
@@ -309,8 +307,6 @@ function Drill({
   depthKey,
   direction,
   onPick,
-  onDone,
-  total,
   leaf,
 }: {
   crumbs: Crumb[];
@@ -319,8 +315,6 @@ function Drill({
   depthKey: string;
   direction: "down" | "up";
   onPick(n: DrillNode): void;
-  onDone(): void;
-  total: number;
   leaf: boolean;
 }) {
   return (
@@ -351,12 +345,6 @@ function Drill({
           </button>
         ))}
       </div>
-      <div className="drill-foot">
-        <span className="muted small">随时可以停下 · 当前 {total} 家</span>
-        <button className="btn sm primary" onClick={onDone}>
-          好
-        </button>
-      </div>
     </div>
   );
 }
@@ -381,7 +369,6 @@ function AreaPicker({ places, sel, onChange, onDone }: { places: PlaceSummary[];
   if (sel?.prefecture) crumbs.push({ label: sel.prefecture, onClick: () => onChange({ region: sel.region, prefecture: sel.prefecture }) });
   if (sel?.city) crumbs.push({ label: sel.city, onClick: () => {} });
   const selected = level === 0 ? undefined : level === 1 ? undefined : sel?.city;
-  const total = places.filter((p) => matchArea(p, sel)).length;
   return (
     <Drill
       crumbs={crumbs}
@@ -390,8 +377,6 @@ function AreaPicker({ places, sel, onChange, onDone }: { places: PlaceSummary[];
       depthKey={`a${level}-${parent?.region ?? ""}-${parent?.prefecture ?? ""}`}
       direction={dir}
       leaf={level === 2}
-      total={total}
-      onDone={onDone}
       onPick={(n) => {
         if (level === 0) onChange({ region: n.id });
         else if (level === 1) onChange({ region: sel!.region, prefecture: n.id });
@@ -413,7 +398,6 @@ function GenrePicker({ places, sel, onChange, onDone }: { places: PlaceSummary[]
   const crumbs: Crumb[] = [{ label: "全部类型", onClick: () => onChange(null) }];
   if (sel && grp) crumbs.push({ label: `${grp.emoji} ${grp.name}`, onClick: () => onChange({ group: sel.group }) });
   if (sel?.genre) crumbs.push({ label: genreLabel(sel), onClick: () => {} });
-  const total = places.filter((p) => matchGenre(p, sel)).length;
   return (
     <Drill
       crumbs={crumbs}
@@ -422,8 +406,6 @@ function GenrePicker({ places, sel, onChange, onDone }: { places: PlaceSummary[]
       depthKey={`g${level}-${parent?.group ?? ""}`}
       direction={dir}
       leaf={level === 1}
-      total={total}
-      onDone={onDone}
       onPick={(n) => {
         if (level === 0) onChange({ group: n.id });
         else if (sel?.genre === n.id) onChange({ group: sel.group });
@@ -436,15 +418,14 @@ function GenrePicker({ places, sel, onChange, onDone }: { places: PlaceSummary[]
   );
 }
 
-function DiceIcon() {
+function ShuffleIcon() {
   return (
-    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden>
-      <rect x="3.5" y="3.5" width="17" height="17" rx="4.5" />
-      <circle cx="8.5" cy="8.5" r="1.3" fill="currentColor" stroke="none" />
-      <circle cx="15.5" cy="8.5" r="1.3" fill="currentColor" stroke="none" />
-      <circle cx="12" cy="12" r="1.3" fill="currentColor" stroke="none" />
-      <circle cx="8.5" cy="15.5" r="1.3" fill="currentColor" stroke="none" />
-      <circle cx="15.5" cy="15.5" r="1.3" fill="currentColor" stroke="none" />
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d="M16 3h5v5" />
+      <path d="M4 20 21 3" />
+      <path d="M21 16v5h-5" />
+      <path d="M15 15l6 6" />
+      <path d="M4 4l5 5" />
     </svg>
   );
 }

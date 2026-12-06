@@ -1216,25 +1216,18 @@ textarea.body {
   color: var(--ink-2);
 }
 .fab {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  height: 56px;
-  padding: 0 22px 0 18px;
-  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  width: 58px;
+  height: 58px;
+  border-radius: 50%;
   background: var(--accent);
   color: #fff;
-  font-weight: 700;
-  font-size: 16px;
   box-shadow: 0 14px 30px -10px rgba(232, 69, 44, 0.75), inset 0 -2px 0 rgba(0, 0, 0, 0.12);
   transition: transform 0.25s var(--ease), box-shadow 0.25s;
 }
-.fab .plus {
-  font-size: 22px;
-  line-height: 1;
-}
 .fab:hover {
-  transform: translateY(-2px) scale(1.02);
+  transform: translateY(-2px) scale(1.04) rotate(90deg);
 }
 .fab:active {
   transform: scale(0.96);
@@ -1659,11 +1652,11 @@ textarea.body {
   opacity: 1;
 }
 .dice.rolling svg {
-  animation: dice-spin 0.5s linear infinite;
+  animation: shuffle-flip 0.42s var(--ease) infinite alternate;
 }
-@keyframes dice-spin {
+@keyframes shuffle-flip {
   to {
-    transform: rotate(360deg);
+    transform: scaleX(-1);
   }
 }
 
@@ -1890,14 +1883,6 @@ textarea.body {
     opacity: 0;
     transform: translateX(-22px) scale(0.9);
   }
-}
-.drill-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-top: 12px;
-  padding-top: 10px;
-  border-top: 1px solid var(--line);
 }
 .mobile .drill,
 .mobile .suggest {
