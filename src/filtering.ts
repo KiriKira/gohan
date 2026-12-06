@@ -1,0 +1,152 @@
+import type { PlaceSummary } from "./api";
+import { PREFECTURES, REGIONS, normalizeText, regionOf } from "../shared/jp";
+import { GENRE_GROUPS, genresOf, groupOfGenre } from "./genres";
+import type { Verdict } from "./verdict";
+
+export interface AreaSel {
+  region: string;
+  prefecture?: string;
+  city?: string;
+}
+export interface GenreSel {
+  group: string;
+  genre?: string;
+}
+
+export interface Filters {
+  query: string;
+  verdict: Verdict | null;
+  area: AreaSel | null;
+  genre: GenreSel | null;
+}
+
+export function regionKeyOf(p: PlaceSummary) {
+  return regionOf(p.prefecture)?.key;
+}
+
+export function matchArea(p: PlaceSummary, a: AreaSel | null) {
+  if (!a) return true;
+  if (regionKeyOf(p) !== a.region) return false;
+  if (a.prefecture && p.prefecture !== a.prefecture) return false;
+  if (a.city && p.area !== a.city) return false;
+  return true;
+}
+
+export function matchGenre(p: PlaceSummary, sel: GenreSel | null) {
+  if (!sel) return true;
+  const keys = genresOf(p.genre);
+  if (sel.genre) return keys.has(sel.genre);
+  const grp = GENRE_GROUPS.find((x) => x.key === sel.group);
+  return !!grp?.genres.some((x) => keys.has(x.key));
+}
+
+const textCache = new WeakMap<PlaceSummary, string>();
+/** Everything a free-text query can hit, normalised (Japanese kanji ≈ simplified Chinese). */
+export function searchText(p: PlaceSummary) {
+  let t = textCache.get(p);
+  if (t) return t;
+  const region = regionOf(p.prefecture);
+  const pref = PREFECTURES.find((x) => x.name === p.prefecture);
+  const genreWords = [...genresOf(p.genre)].flatMap((k) => {
+    const grp = groupOfGenre(k);
+    const gen = grp.genres.find((x) => x.key === k)!;
+    return [gen.name, ...(gen.aliases ?? []), grp.name, ...(grp.aliases ?? [])];
+  });
+  t = normalizeText(
+    [p.name, p.genre, p.area, p.prefecture, p.address, region?.name, ...(region?.aliases ?? []), ...(pref?.aliases ?? []), ...genreWords]
+      .filter(Boolean)
+      .join("|"),
+  );
+  textCache.set(p, t);
+  return t;
+}
+
+export function applyFilters(places: PlaceSummary[], f: Filters) {
+  const q = normalizeText(f.query.trim());
+  return places.filter(
+    (p) =>
+      (!f.verdict || p.verdict === f.verdict) &&
+      matchArea(p, f.area) &&
+      matchGenre(p, f.genre) &&
+      (!q || searchText(p).includes(q)),
+  );
+}
+
+/* ---------- trees for the drill-down pickers ---------- */
+
+export interface Node {
+  id: string;
+  label: string;
+  count: number;
+  emoji?: string;
+}
+
+/** Children of the current area selection, with counts (respecting the other filters). */
+export function areaChildren(places: PlaceSummary[], sel: AreaSel | null): { level: 0 | 1 | 2; nodes: Node[] } {
+  if (!sel) {
+    return {
+      level: 0,
+      nodes: REGIONS.map((r) => ({ id: r.key, label: r.name, count: places.filter((p) => regionKeyOf(p) === r.key).length })),
+    };
+  }
+  const inRegion = places.filter((p) => regionKeyOf(p) === sel.region);
+  if (!sel.prefecture) {
+    return {
+      level: 1,
+      nodes: PREFECTURES.filter((x) => x.region === sel.region)
+        .map((x) => ({ id: x.name, label: x.name, count: inRegion.filter((p) => p.prefecture === x.name).length }))
+        .filter((n) => n.count > 0),
+    };
+  }
+  const counts = new Map<string, number>();
+  for (const p of inRegion) if (p.prefecture === sel.prefecture && p.area) counts.set(p.area, (counts.get(p.area) ?? 0) + 1);
+  return {
+    level: 2,
+    nodes: [...counts].sort((a, b) => b[1] - a[1]).map(([id, count]) => ({ id, label: id, count })),
+  };
+}
+
+export function genreChildren(places: PlaceSummary[], sel: GenreSel | null): { level: 0 | 1; nodes: Node[] } {
+  if (!sel) {
+    return {
+      level: 0,
+      nodes: GENRE_GROUPS.map((grp) => ({
+        id: grp.key,
+        label: grp.name,
+        emoji: grp.emoji,
+        count: places.filter((p) => matchGenre(p, { group: grp.key })).length,
+      })),
+    };
+  }
+  const grp = GENRE_GROUPS.find((x) => x.key === sel.group)!;
+  return {
+    level: 1,
+    nodes: grp.genres.map((x) => ({ id: x.key, label: x.name, count: places.filter((p) => genresOf(p.genre).has(x.key)).length })),
+  };
+}
+
+export function areaLabel(a: AreaSel) {
+  return a.city ?? a.prefecture ?? REGIONS.find((r) => r.key === a.region)?.name ?? "";
+}
+
+export function genreLabel(sel: GenreSel) {
+  const grp = GENRE_GROUPS.find((x) => x.key === sel.group);
+  return sel.genre ? grp?.genres.find((x) => x.key === sel.genre)?.name ?? "" : grp?.name ?? "";
+}
+
+/* ---------- 随便: weighted random pick ---------- */
+
+const WEIGHT: Record<string, number> = { must: 5, ok: 3, none: 2, filler: 1.5, bad: 0 };
+export function pickRandom(pool: PlaceSummary[], avoid?: string | null) {
+  let cands = pool.filter((p) => p.id !== avoid && WEIGHT[p.verdict ?? "none"] > 0);
+  if (!cands.length) cands = pool.filter((p) => p.id !== avoid);
+  if (!cands.length) cands = pool;
+  if (!cands.length) return null;
+  const total = cands.reduce((s, p) => s + WEIGHT[p.verdict ?? "none"] || 1, 0);
+  let r = Math.random() * total;
+  for (const p of cands) {
+    r -= WEIGHT[p.verdict ?? "none"] || 1;
+    if (r <= 0) return p;
+  }
+  return cands[cands.length - 1];
+}

@@ -11,6 +11,8 @@ export interface PlaceSummary {
   id: string;
   name: string;
   address: string | null;
+  /** 都道府県, e.g. 東京都 */
+  prefecture: string | null;
   area: string | null;
   genre: string | null;
   lat: number;
@@ -57,6 +59,7 @@ export interface PlaceDetail extends PlaceSummary {
 export interface LinkInfo {
   name?: string;
   address?: string;
+  prefecture?: string;
   area?: string;
   genre?: string;
   lat?: number;
@@ -76,6 +79,7 @@ export interface Candidate {
   google_place_id: string;
   name: string;
   address?: string;
+  prefecture?: string;
   area?: string;
   genre?: string;
   lat?: number;

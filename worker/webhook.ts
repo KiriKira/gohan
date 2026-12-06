@@ -64,7 +64,7 @@ export async function telegramWebhook(c: Context<AppEnv>) {
     ) {
       await tg(c.env, "sendMessage", {
         chat_id: mcm.chat.id,
-        text: `👋 Gohan bot 已加入「${esc(mcm.chat.title ?? "")}」\n本群 chat id：<code>${mcm.chat.id}</code>\n把它填到 TELEGRAM_GROUP_ID，群成员就能自动登录。`,
+        text: `👋 Go飯 bot 已加入「${esc(mcm.chat.title ?? "")}」\n本群 chat id：<code>${mcm.chat.id}</code>\n把它填到 TELEGRAM_GROUP_ID，群成员就能自动登录。`,
         parse_mode: "HTML",
       });
     }

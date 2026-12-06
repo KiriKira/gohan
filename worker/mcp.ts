@@ -12,6 +12,7 @@ import {
   type PlaceSummary,
 } from "./service";
 import { HttpError, VERDICT_LABEL, parseVerdict, type Verdict } from "./util";
+import { regionOf } from "../shared/jp";
 
 /*
  * A small, stateless MCP server (Streamable HTTP transport, JSON responses).
@@ -28,7 +29,7 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        query: { type: "string", description: "Matches name, area, genre or address" },
+        query: { type: "string", description: "Matches name, prefecture (東京都), municipality (新宿区), genre or address" },
         verdict: { type: "string", enum: VERDICT_ENUM, description: "Only places whose overall verdict is this" },
         limit: { type: "integer", minimum: 1, maximum: 100, default: 20 },
       },
@@ -72,8 +73,9 @@ const TOOLS = [
         lat: { type: "number" },
         lng: { type: "number" },
         address: { type: "string" },
-        area: { type: "string", description: "e.g. 渋谷区, 京都市" },
-        genre: { type: "string", description: "e.g. ラーメン, 焼肉" },
+        prefecture: { type: "string", description: "e.g. 東京都 — detected automatically if omitted" },
+        area: { type: "string", description: "Municipality, e.g. 渋谷区, 京都市 — detected automatically if omitted" },
+        genre: { type: "string", description: "Tabelog-style genre, e.g. ラーメン, 焼肉, 寿司" },
       },
     },
   },
@@ -88,6 +90,7 @@ const TOOLS = [
         google_maps_url: { type: "string" },
         tabelog_url: { type: "string" },
         address: { type: "string" },
+        prefecture: { type: "string" },
         area: { type: "string" },
         genre: { type: "string" },
         lat: { type: "number" },
@@ -139,6 +142,8 @@ function brief(p: PlaceSummary, origin: string) {
   return {
     id: p.id,
     name: p.name,
+    region: regionOf(p.prefecture)?.name ?? null,
+    prefecture: p.prefecture,
     area: p.area,
     genre: p.genre,
     address: p.address,
@@ -211,6 +216,7 @@ async function callTool(env: Env, user: User, origin: string, name: string, args
         lat: args.lat,
         lng: args.lng,
         address: args.address,
+        prefecture: args.prefecture,
         area: args.area,
         genre: args.genre,
         google_url: args.google_maps_url ?? args.google_url,
@@ -222,6 +228,7 @@ async function callTool(env: Env, user: User, origin: string, name: string, args
     case "update_place": {
       const p = await updatePlace(env, user, String(args.place_id), {
         name: args.name,
+        prefecture: args.prefecture,
         lat: args.lat,
         lng: args.lng,
         address: args.address,
@@ -271,9 +278,9 @@ async function handleMessage(c: Context<AppEnv>, msg: any) {
         result = {
           protocolVersion: SUPPORTED_VERSIONS.includes(requested) ? requested : SUPPORTED_VERSIONS[1],
           capabilities: { tools: { listChanged: false } },
-          serverInfo: { name: "gohan", title: "Gohan · 朋友们的吃饭地图", version: "0.1.0" },
+          serverInfo: { name: "gohan", title: "Go飯", version: "0.2.0" },
           instructions:
-            "Gohan is a friends-only restaurant map for Japan. Verdicts are 必吃 (must eat) > 可吃 (fine) > 果腹 (fills you up) > 拉完了 (terrible). " +
+            "Go飯 (Gohan) is a friends-only restaurant map for Japan. Verdicts are 必吃 (must eat) > 可吃 (fine) > 果腹 (fills you up) > 拉完了 (terrible). " +
             "To log a meal: search_places first to avoid duplicates, add_place with a Google Maps or Tabelog link, then add_review.",
         };
         break;
@@ -326,15 +333,15 @@ export async function mcpHandler(c: Context<AppEnv>) {
           code: -32003,
           message:
             c.get("access")?.status === "rejected"
-              ? "Your Gohan access request was rejected"
-              : "Your Gohan account is waiting for approval by a group admin",
+              ? "Your Go飯 access request was rejected"
+              : "Your Go飯 account is waiting for approval by a group admin",
         },
       },
       403,
     );
   }
   if (!c.get("user")) {
-    return c.json({ jsonrpc: "2.0", id: null, error: { code: -32001, message: "Missing or invalid token. Create one in Gohan › 设置 › MCP" } }, 401, {
+    return c.json({ jsonrpc: "2.0", id: null, error: { code: -32001, message: "Missing or invalid token. Create one in Go飯 › 设置 › MCP" } }, 401, {
       "WWW-Authenticate": 'Bearer realm="gohan"',
     });
   }

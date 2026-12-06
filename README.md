@@ -1,8 +1,10 @@
-# Gohan · 吃饭地图 🍚
+# Go飯 · 食べた？🍚
 
 一个小圈子版的 Tabelog / 大众点评：朋友们把在日本吃过的店记到同一张地图上。
 
-- **打开就是地图**：店铺按大家的评价着色（🔥必吃 / 👌可吃 / 🍙果腹 / 💩拉完了），可搜索、按评价筛选
+- **打开就是地图**：店铺按大家的评价着色（🔥必吃 / 👌可吃 / 🍙果腹 / 💩拉完了）
+- **搜索 + 筛选**：输入店名 / 地区 / 类型（简体中文也能搜，例如「关西」「拉面」「东京」）；或用 📍地区 逐级下钻（関東 → 東京都 → 渋谷区，每层都能停下），每次选择后地图平滑缩放到筛选结果；🍽️类型 按食べログ 的分类（ラーメン → つけ麺…）
+- **🎲 随便**：搜索框最右边的骰子，在当前筛选结果里按评价加权随机挑一家（必吃概率最高，拉完了不会被抽到）
 - **加店**：贴 Google Maps / 食べログ 链接自动识别店名、位置，并抓取 **Google 评分** 和 **食べログ 评分**（每天自动刷新）；也可以用 Google 搜索或在地图上手动选点
 - **点评**：不打星，只有四档；可带多张图（浏览器端压缩成 WebP 并去除 EXIF/GPS 后上传）
 - **登录**：Telegram 官方 OpenID Connect（Authorization Code + PKCE）
@@ -36,6 +38,8 @@ npx wrangler login
    npx wrangler r2 bucket create gohan-photos
    npm run db:migrate:remote
    ```
+
+   以后更新代码时也要先跑一次 `npm run db:migrate:remote`（例如 `0004_prefecture.sql` 给店铺加了都道府県字段）。
 
 2. **Telegram 登录 + 群组准入**
    - 在 [@BotFather](https://t.me/BotFather) 用 `/newbot` 建一个 bot（已有的也行）。
@@ -119,9 +123,11 @@ worker/        Cloudflare Worker
   webhook.ts   Telegram webhook：审批按钮、/chatid
   settings.ts  站点设置（浏览权限开关）
   links.ts     Google / 食べログ 链接解析与评分
+  geocode.ts   Nominatim 反向地理编码（坐标 → 都道府県 / 市区町村）
   service.ts   店铺 / 点评 / 照片业务逻辑（REST 与 MCP 共用）
   mcp.ts       MCP（Streamable HTTP，无状态）
-src/           前端
+shared/jp.ts   地区 / 都道府県 数据与地址解析（前后端共用）
+src/           前端（genres.ts 为食べログ 类型表）
 migrations/    D1 schema
 ```
 
@@ -130,3 +136,4 @@ migrations/    D1 schema
 - 「仅成员」能让被刷时每个请求都很便宜（不碰 D1/R2），但请求仍会计入 Worker 调用次数。想在 Worker 之前就挡住，请绑定自定义域名并在 Cloudflare 后台加一条 **WAF 速率限制规则**（例如对 `/api/*` 每 IP 每分钟 60 次）。前端静态文件不经过 Worker，不计次数。
 - 食べログ 没有公开 API，评分靠解析店铺页面；如果被限流或页面改版，会保留上一次的评分并在第二天重试。
 - 评分刷新是每天一次 Cron，每次刷新最旧的 25 家（6 天以内刷新过的跳过）。
+- 店铺的都道府県 / 市区町村 优先从 Google、食べログ 或地址里解析，都没有时才用 OpenStreetMap Nominatim 按坐标反查（每秒最多 1 次）。旧数据会在每天的 Cron 和首页加载时逐步自动补全。

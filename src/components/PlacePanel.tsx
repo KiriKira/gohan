@@ -3,6 +3,8 @@ import { api, loginUrl, timeAgo, type PlaceDetail, type User } from "../api";
 import { navigate } from "../router";
 import { Avatar, ExternalRatings, VerdictBar, VerdictPill } from "./Ratings";
 import { Lightbox } from "./Lightbox";
+import { GENRE_NAMES } from "../genres";
+import { PREFECTURES } from "../../shared/jp";
 
 interface Props {
   id: string;
@@ -108,7 +110,7 @@ export function PlacePanel({ id, me, canPost, version, onChanged, toast, onLoade
       <header className="detail-head">
         <h1>{place.name}</h1>
         <div className="muted">
-          {[place.genre, place.area].filter(Boolean).join(" · ")}
+          {[place.genre, [place.prefecture, place.area].filter(Boolean).join(" ")].filter(Boolean).join(" · ")}
         </div>
         {place.address && <div className="addr">{place.address}</div>}
       </header>
@@ -221,6 +223,7 @@ function EditPlace({ place, onDone, toast }: { place: PlaceDetail; onDone(p?: Pl
   const [f, setF] = useState({
     name: place.name,
     genre: place.genre ?? "",
+    prefecture: place.prefecture ?? "",
     area: place.area ?? "",
     address: place.address ?? "",
     google_url: place.google_url ?? "",
@@ -249,9 +252,28 @@ function EditPlace({ place, onDone, toast }: { place: PlaceDetail; onDone(p?: Pl
       }}
     >
       {field("name", "店名")}
+      <label className="field">
+        <span>类型</span>
+        <input list="genre-list-edit" value={f.genre} placeholder="ラーメン" onChange={(e) => setF({ ...f, genre: e.target.value })} />
+        <datalist id="genre-list-edit">
+          {GENRE_NAMES.map((g) => (
+            <option key={g} value={g} />
+          ))}
+        </datalist>
+      </label>
       <div className="row2">
-        {field("genre", "类型", "ラーメン")}
-        {field("area", "地区", "渋谷区")}
+        <label className="field">
+          <span>都道府県</span>
+          <select value={f.prefecture} onChange={(e) => setF({ ...f, prefecture: e.target.value })}>
+            <option value="">—</option>
+            {PREFECTURES.map((p) => (
+              <option key={p.name} value={p.name}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        {field("area", "市区町村", "新宿区")}
       </div>
       {field("address", "地址")}
       {field("google_url", "Google Maps 链接", "https://maps.app.goo.gl/…")}

@@ -24,7 +24,7 @@ export interface MapApi {
   flyTo(lng: number, lat: number, zoom?: number): void;
   center(): { lat: number; lng: number };
   locate(): void;
-  fit(places: PlaceSummary[]): void;
+  fit(places: PlaceSummary[], animate?: boolean): void;
 }
 
 interface Props {
@@ -265,11 +265,18 @@ export function MapView({ places, selectedId, onSelect, padding, onReady }: Prop
           { enableHighAccuracy: true, timeout: 10000 },
         );
       },
-      fit: (ps) => {
+      fit: (ps, animate) => {
         if (!ps.length) return;
         const b = new LngLatBounds();
         ps.forEach((p) => b.extend([p.lng, p.lat]));
-        map.fitBounds(b, { padding: 80, maxZoom: 15, duration: 0 });
+        map.fitBounds(b, {
+          padding: { top: 70, bottom: 50, left: 50, right: 60 }, // added to the map padding (panel / sheet)
+          maxZoom: 15,
+          duration: animate ? 1100 : 0,
+          essential: true,
+          // gentle ease-in-out so the zoom reads as a single "glide"
+          easing: (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2),
+        });
       },
     });
     return () => map.remove();

@@ -70,7 +70,7 @@ export async function loadAccessRow(env: Env, userId: number) {
 
 function requestText(user: UserAccessRow, origin: string) {
   const note = user.approval_note ? `\n\n💬 ${esc(user.approval_note)}` : "";
-  return `🍚 <b>Gohan 加入申请</b>\n\n${mention(user)} 不在群里，申请使用 <a href="${origin}">吃饭地图</a>。${note}`;
+  return `🍚 <b>Go飯 加入申请</b>\n\n${mention(user)} 不在群里，申请使用 <a href="${origin}">Go飯</a>。${note}`;
 }
 
 /** Records a pending request (once) and posts it with approve/reject buttons. */
@@ -156,7 +156,7 @@ export async function decide(
   // Only works if the user has talked to the bot before; ignore failures
   await tg(env, "sendMessage", {
     chat_id: targetId,
-    text: decision === "approve" ? `🎉 你的 Gohan 申请已通过，去记录吃过的店吧：${origin}` : "你的 Gohan 申请没有通过。",
+    text: decision === "approve" ? `🎉 你的 Go飯 申请已通过，去记录吃过的店吧：${origin}` : "你的 Go飯 申请没有通过。",
   }).catch(() => {});
 }
 

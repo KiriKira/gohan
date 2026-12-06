@@ -182,9 +182,12 @@ export function Members({ toast }: { toast(m: string): void }) {
 export function LoginGate() {
   return (
     <div className="gate">
-      <div className="gate-emoji">🍚</div>
-      <h2>朋友们的私房吃饭地图</h2>
-      <p className="muted">这里只对朋友群开放。用 Telegram 登录后，群成员可以直接查看，其他人需要管理员审批。</p>
+      <div className="wordmark" aria-label="Go飯">
+        <span className="go">Go</span>
+        <span className="han">飯</span>
+      </div>
+      <p className="gate-tag">食べた？</p>
+      <p className="muted">朋友群专属。用 Telegram 登录，群成员直接进入，其他人需要管理员审批。</p>
       <a className="btn tg lg" href={loginUrl()}>
         用 Telegram 登录
       </a>

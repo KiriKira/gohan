@@ -1,6 +1,8 @@
 import type { Env, User } from "./env";
 import { classifyLink, distanceM, freshRatings, resolveLinks, type LinkInfo } from "./links";
 import { HttpError, newId, now, parseVerdict, type Verdict } from "./util";
+import { PREFECTURES, normalizeCity, parseJpAddress } from "../shared/jp";
+import { reverseGeocode } from "./geocode";
 
 /* Business logic shared by the REST API and the MCP endpoint. */
 
@@ -8,6 +10,7 @@ export interface PlaceRow {
   id: string;
   name: string;
   address: string | null;
+  prefecture: string | null;
   area: string | null;
   genre: string | null;
   lat: number;
@@ -77,7 +80,9 @@ export async function listPlaces(env: Env, opts: { q?: string; verdict?: Verdict
   if (opts.q) {
     binds.push(`%${opts.q}%`);
     const i = binds.length;
-    where.push(`(p.name LIKE ?${i} OR p.area LIKE ?${i} OR p.genre LIKE ?${i} OR p.address LIKE ?${i})`);
+    where.push(
+      `(p.name LIKE ?${i} OR p.area LIKE ?${i} OR p.prefecture LIKE ?${i} OR p.genre LIKE ?${i} OR p.address LIKE ?${i})`,
+    );
   }
   const sql = `${SUMMARY_SQL} ${where.length ? "WHERE " + where.join(" AND ") : ""}
     GROUP BY p.id ORDER BY COALESCE(last_review_at, p.created_at) DESC LIMIT ${Math.min(opts.limit ?? 2000, 5000)}`;
@@ -129,6 +134,7 @@ export async function getPlace(env: Env, id: string) {
 
 export interface PlaceInput {
   name?: string;
+  prefecture?: string;
   lat?: number;
   lng?: number;
   address?: string;
@@ -137,6 +143,10 @@ export interface PlaceInput {
   google_url?: string;
   google_place_id?: string;
   tabelog_url?: string;
+}
+
+function validPrefecture(p: unknown): string | undefined {
+  return typeof p === "string" && PREFECTURES.some((x) => x.name === p) ? p : undefined;
 }
 
 function checkLinks(google?: string | null, tabelog?: string | null) {
@@ -192,18 +202,30 @@ export async function createPlace(env: Env, user: User, input: PlaceInput) {
   const dup = await findDuplicate(env, { google_place_id: info.google_place_id, tabelog_url: info.tabelog_url, name, lat, lng });
   if (dup) return { place: await getPlace(env, dup), created: false, warnings: info.warnings };
 
+  // Prefecture / municipality for the area filter: explicit input › links › address › reverse geocode
+  let address = clean(input.address) ?? info.address;
+  const fromAddress = parseJpAddress(address);
+  let prefecture = validPrefecture(input.prefecture) ?? info.prefecture ?? fromAddress.prefecture;
+  let area = normalizeCity(clean(input.area, 60)) ?? info.area ?? fromAddress.city;
+  if (!prefecture || !area) {
+    const geo = await reverseGeocode(lat, lng);
+    prefecture ??= geo.prefecture;
+    area ??= geo.city;
+    address ??= geo.address;
+  }
+
   const id = newId(10);
   const hasRatings = info.google_rating !== undefined || info.tabelog_rating !== undefined;
   await env.DB.prepare(
     `INSERT INTO places (id, name, address, area, genre, lat, lng, google_url, google_place_id, google_rating, google_count,
-       tabelog_url, tabelog_rating, tabelog_count, ratings_updated_at, created_by)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)`,
+       tabelog_url, tabelog_rating, tabelog_count, ratings_updated_at, created_by, prefecture)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)`,
   )
     .bind(
       id,
       name,
-      clean(input.address) ?? info.address ?? null,
-      clean(input.area, 60) ?? info.area ?? null,
+      address ?? null,
+      area ?? null,
       clean(input.genre, 60) ?? info.genre ?? null,
       lat,
       lng,
@@ -216,6 +238,7 @@ export async function createPlace(env: Env, user: User, input: PlaceInput) {
       info.tabelog_count ?? null,
       hasRatings ? now() : null,
       user.id,
+      prefecture ?? null,
     )
     .run();
   return { place: await getPlace(env, id), created: true, warnings: info.warnings };
@@ -230,8 +253,16 @@ export async function updatePlace(env: Env, _user: User, id: string, input: Plac
     binds.push(v);
     sets.push(`${col} = ?${binds.length}`);
   };
-  for (const k of ["name", "address", "area", "genre"] as const) {
+  for (const k of ["name", "address", "genre"] as const) {
     if (input[k] !== undefined) set(k, clean(input[k]) ?? null);
+  }
+  if (input.area !== undefined) set("area", normalizeCity(clean(input.area, 60)) ?? null);
+  if (input.prefecture !== undefined) set("prefecture", validPrefecture(input.prefecture) ?? null);
+  else if (input.address !== undefined && clean(input.address) !== (cur.address ?? undefined)) {
+    // Address edited without an explicit prefecture: re-derive the area
+    const parsed = parseJpAddress(clean(input.address));
+    if (parsed.prefecture) set("prefecture", parsed.prefecture);
+    if (parsed.city && input.area === undefined) set("area", parsed.city);
   }
   if (typeof input.lat === "number" && typeof input.lng === "number") {
     set("lat", input.lat);
@@ -422,4 +453,30 @@ export async function deletePlace(env: Env, user: User, id: string) {
   if (p.created_by !== user.id) throw new HttpError(403, "只有添加者可以删除");
   if (p.n > 0) throw new HttpError(409, "已经有点评了，不能删除");
   await env.DB.prepare("DELETE FROM places WHERE id = ?1").bind(id).run();
+}
+
+/** Fills prefecture / municipality for places added before the area filter existed. */
+export async function backfillAreas(env: Env, limit = 5, allowGeocode = true) {
+  const { results } = await env.DB.prepare(
+    "SELECT id, address, area, lat, lng FROM places WHERE prefecture IS NULL ORDER BY created_at LIMIT ?1",
+  )
+    .bind(limit)
+    .all<{ id: string; address: string | null; area: string | null; lat: number; lng: number }>();
+  let geocoded = 0;
+  for (const p of results) {
+    let { prefecture, city } = parseJpAddress(p.address);
+    let address = p.address;
+    if (!prefecture && allowGeocode) {
+      if (geocoded++) await new Promise((r) => setTimeout(r, 1100)); // Nominatim: max 1 req/s
+      const geo = await reverseGeocode(p.lat, p.lng);
+      prefecture = geo.prefecture;
+      city ??= geo.city;
+      address ??= geo.address ?? null;
+    }
+    if (!prefecture) continue;
+    await env.DB.prepare("UPDATE places SET prefecture = ?1, area = ?2, address = ?3 WHERE id = ?4")
+      .bind(prefecture, city ?? normalizeCity(p.area) ?? null, address, p.id)
+      .run();
+  }
+  return results.length;
 }

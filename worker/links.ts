@@ -1,4 +1,5 @@
 import type { Env } from "./env";
+import { normalizeCity, parseJpAddress } from "../shared/jp";
 
 /*
  * Turns Google Maps / Tabelog links into place info + public ratings.
@@ -10,6 +11,7 @@ import type { Env } from "./env";
 export interface LinkInfo {
   name?: string;
   address?: string;
+  prefecture?: string;
   area?: string;
   genre?: string;
   lat?: number;
@@ -121,6 +123,7 @@ export interface PlaceCandidate {
   google_place_id: string;
   name: string;
   address?: string;
+  prefecture?: string;
   area?: string;
   genre?: string;
   lat?: number;
@@ -132,11 +135,14 @@ export interface PlaceCandidate {
 
 function fromGPlace(p: GPlace): PlaceCandidate {
   const comp = (t: string) => p.addressComponents?.find((c) => c.types.includes(t))?.longText;
+  const address = p.formattedAddress?.replace(/^日本、\s*(〒\d{3}-\d{4}\s*)?/, "");
+  const parsed = parseJpAddress(address);
   return {
     google_place_id: p.id,
     name: p.displayName?.text ?? "",
-    address: p.formattedAddress?.replace(/^日本、\s*(〒\d{3}-\d{4}\s*)?/, ""),
-    area: comp("locality") ?? comp("administrative_area_level_2") ?? comp("administrative_area_level_1"),
+    address,
+    prefecture: comp("administrative_area_level_1") ?? parsed.prefecture,
+    area: parsed.city ?? normalizeCity(comp("locality")),
     genre: p.primaryTypeDisplayName?.text,
     lat: p.location?.latitude,
     lng: p.location?.longitude,
@@ -225,6 +231,7 @@ export function applyCandidate(info: LinkInfo, cand: PlaceCandidate) {
   if (cand.google_url) info.google_url = cand.google_url;
   info.name ??= cand.name;
   info.address ??= cand.address;
+  info.prefecture ??= cand.prefecture;
   info.area ??= cand.area;
   info.genre ??= cand.genre;
   if (cand.lat !== undefined && cand.lng !== undefined) {
@@ -239,6 +246,7 @@ export function applyCandidate(info: LinkInfo, cand: PlaceCandidate) {
 export interface TabelogData {
   name?: string;
   address?: string;
+  prefecture?: string;
   area?: string;
   genre?: string;
   lat?: number;
@@ -301,6 +309,11 @@ export function parseTabelogHtml(html: string): TabelogData {
   } else {
     out.name = decodeEntities(out.name);
   }
+  if (out.address) {
+    const parsed = parseJpAddress(out.address);
+    out.prefecture = parsed.prefecture;
+    out.area = parsed.city ?? normalizeCity(out.area);
+  }
   if (out.lat === undefined) {
     const c =
       html.match(/[?&;]center=(-?\d+\.\d+),(-?\d+\.\d+)/) ??
@@ -345,6 +358,7 @@ async function resolveTabelog(env: Env, raw: string, info: LinkInfo) {
   info.tabelog_count = t.count;
   info.name ??= t.name;
   info.address ??= t.address;
+  info.prefecture ??= t.prefecture;
   info.area ??= t.area;
   info.genre ??= t.genre;
   if (t.lat !== undefined && info.lat === undefined) {

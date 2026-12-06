@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api, fmtCount, type Candidate, type LinkInfo } from "../api";
 import { navigate } from "../router";
+import { GENRE_NAMES } from "../genres";
 
 type Mode = "link" | "search" | "manual";
 
@@ -219,11 +220,16 @@ export function AddPlace({ googleEnabled, mapCenter, pickLocation, onCreated, to
           <div className="row2">
             <label className="field">
               <span>类型</span>
-              <input value={form.genre} placeholder="ラーメン" onChange={(e) => setForm({ ...form, genre: e.target.value })} />
+              <input list="genre-list" value={form.genre} placeholder="ラーメン" onChange={(e) => setForm({ ...form, genre: e.target.value })} />
+              <datalist id="genre-list">
+                {GENRE_NAMES.map((g) => (
+                  <option key={g} value={g} />
+                ))}
+              </datalist>
             </label>
             <label className="field">
-              <span>地区</span>
-              <input value={form.area} placeholder="渋谷区" onChange={(e) => setForm({ ...form, area: e.target.value })} />
+              <span>市区町村</span>
+              <input value={form.area} placeholder="留空自动识别" onChange={(e) => setForm({ ...form, area: e.target.value })} />
             </label>
           </div>
           <div className="loc">

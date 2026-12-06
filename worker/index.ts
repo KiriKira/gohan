@@ -15,6 +15,7 @@ import {
   listPlaces,
   refreshPlace,
   refreshStaleRatings,
+  backfillAreas,
   storePhoto,
   updatePlace,
   updateReview,
@@ -104,6 +105,7 @@ api.get("/places", requireViewer, async (c) => {
     q: c.req.query("q") || undefined,
     verdict: parseVerdict(c.req.query("verdict")) ?? undefined,
   });
+  if (places.some((p) => !p.prefecture)) c.executionCtx.waitUntil(backfillAreas(c.env, 3).catch(() => {}));
   return c.json({ places }, 200, { "cache-control": "no-store" });
 });
 
@@ -201,6 +203,6 @@ app.all("/api/*", (c) => c.json({ error: "Not found" }, 404));
 export default {
   fetch: app.fetch,
   async scheduled(_event, env, ctx) {
-    ctx.waitUntil(refreshStaleRatings(env));
+    ctx.waitUntil(Promise.all([refreshStaleRatings(env), backfillAreas(env, 20)]));
   },
 } satisfies ExportedHandler<Env>;

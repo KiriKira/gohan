@@ -2,7 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, loginUrl, type Access, type PlaceDetail, type PlaceSummary, type User } from "./api";
 import { MapView, type MapApi } from "./MapView";
 import { navigate, parsePath, usePath } from "./router";
-import { VERDICT_META, VERDICTS, type Verdict } from "./verdict";
+import { VERDICT_META, NO_VERDICT } from "./verdict";
+import { applyFilters, pickRandom, type Filters } from "./filtering";
+import { TopBar } from "./components/TopBar";
 import { PlaceList } from "./components/PlaceList";
 import { PlacePanel } from "./components/PlacePanel";
 import { ReviewComposer } from "./components/ReviewComposer";
@@ -37,8 +39,8 @@ export function App() {
   const [features, setFeatures] = useState({ google: false, devLogin: false, openMode: true });
   const [places, setPlaces] = useState<PlaceSummary[] | null>(null);
   const [version, setVersion] = useState(0);
-  const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState<Verdict | null>(null);
+  const [filters, setFiltersState] = useState<Filters>({ query: "", verdict: null, area: null, genre: null });
+  const [slot, setSlot] = useState<{ name: string; emoji: string; color: string; step: number; done: boolean } | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [picking, setPicking] = useState<((c: { lat: number; lng: number } | null) => void) | null>(null);
   const [sheet, setSheet] = useState<Sheet>("peek");
@@ -46,7 +48,6 @@ export function App() {
   const [placeName, setPlaceName] = useState<Record<string, string>>({});
   const mapApi = useRef<MapApi | null>(null);
   const fitted = useRef(false);
-  const searchRef = useRef<HTMLInputElement>(null);
 
   const toast = useCallback((m: string) => {
     setToastMsg(m);
@@ -103,25 +104,57 @@ export function App() {
   useEffect(() => {
     const on = (e: KeyboardEvent) => {
       const typing = (e.target as HTMLElement).closest("input,textarea");
-      if (e.key === "/" && !typing) {
-        e.preventDefault();
-        searchRef.current?.focus();
-      }
       if (e.key === "Escape" && !typing && !document.querySelector(".lightbox")) navigate("/");
     };
     addEventListener("keydown", on);
     return () => removeEventListener("keydown", on);
   }, []);
 
-  const filtered = useMemo(() => {
-    if (!places) return [];
-    const q = query.trim().toLowerCase();
-    return places.filter(
-      (p) =>
-        (!filter || p.verdict === filter) &&
-        (!q || [p.name, p.genre, p.area, p.address].some((s) => s?.toLowerCase().includes(q))),
-    );
-  }, [places, query, filter]);
+  const filtered = useMemo(() => (places ? applyFilters(places, filters) : []), [places, filters]);
+
+  const setFilters = useCallback((patch: Partial<Filters>) => {
+    setFiltersState((f) => ({ ...f, ...patch }));
+    if (parsePath(location.pathname).view !== "home" && patch.query !== undefined && patch.query !== "") navigate("/");
+  }, []);
+
+  // Picking an area / genre glides the map to what's left, then the pins filter in place
+  const areaKey = JSON.stringify([filters.area, filters.genre]);
+  const lastAreaKey = useRef(areaKey);
+  useEffect(() => {
+    if (lastAreaKey.current === areaKey) return;
+    lastAreaKey.current = areaKey;
+    if (filtered.length) mapApi.current?.fit(filtered, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [areaKey]);
+
+  // 随便: a quick slot-machine shuffle through the current results, landing on a weighted pick
+  const rolling = !!slot && !slot.done;
+  const roll = () => {
+    if (rolling) return;
+    const pool = filtered.length ? filtered : places ?? [];
+    const target = pickRandom(pool, route.id);
+    if (!target) {
+      toast("还没有店可以随便 🙃");
+      return;
+    }
+    const frames = Array.from({ length: Math.min(12, Math.max(6, pool.length * 2)) }, () => pool[Math.floor(Math.random() * pool.length)]);
+    frames.push(target);
+    let i = 0;
+    const tick = () => {
+      const p = frames[i];
+      const m = p.verdict ? VERDICT_META[p.verdict] : NO_VERDICT;
+      const done = i === frames.length - 1;
+      setSlot({ name: p.name, emoji: m.emoji, color: m.color, step: i, done });
+      if (done) {
+        navigate(`/p/${target.id}`);
+        setTimeout(() => setSlot((s) => (s?.done ? null : s)), 1600);
+        return;
+      }
+      i++;
+      setTimeout(tick, 55 + i * i * 2.2); // decelerate like a reel
+    };
+    tick();
+  };
 
   // Fit the map to everything the first time (only when no remembered view / deep link)
   useEffect(() => {
@@ -272,7 +305,11 @@ export function App() {
       content = places ? (
         <>
           {pendingNotice}
-          <PlaceList places={filtered} total={places.length} filtered={!!query || !!filter} />
+          <PlaceList
+            places={filtered}
+            total={places.length}
+            filtered={!!(filters.query || filters.verdict || filters.area || filters.genre)}
+          />
         </>
       ) : (
         <div className="list">
@@ -295,47 +332,28 @@ export function App() {
         onReady={(m) => (mapApi.current = m)}
       />
 
-      <header className="topbar">
-        <div className="searchbar glass">
-          <button className="brand" onClick={() => navigate("/")} title="Gohan">
-            <span className="brand-mark">飯</span>
-          </button>
-          <input
-            ref={searchRef}
-            type="search"
-            placeholder="搜索店名、地区、类型…"
-            value={query}
-            onChange={(e) => {
-              setQuery(e.target.value);
-              if (route.view !== "home") navigate("/");
-            }}
-            onFocus={() => mobile && setSheet("half")}
-          />
-          {query && (
-            <button className="clear" onClick={() => setQuery("")} aria-label="清空">
-              ✕
-            </button>
-          )}
+      <TopBar
+        places={places ?? []}
+        filters={filters}
+        setFilters={setFilters}
+        onRoll={roll}
+        rolling={rolling}
+        onOpenPlace={(id) => navigate(`/p/${id}`)}
+        onHome={() => navigate("/")}
+        locked={canView === false}
+      />
+
+      {slot && (
+        <div className={`slot ${slot.done ? "done" : ""}`} style={{ "--c": slot.color } as React.CSSProperties} aria-live="polite">
+          <span className="slot-emoji" key={`e${slot.step}`}>
+            {slot.emoji}
+          </span>
+          <span className="slot-name" key={`n${slot.step}`}>
+            {slot.name}
+          </span>
+          {slot.done && <span className="slot-tag">就它了！</span>}
         </div>
-        <div className="chips">
-          {VERDICTS.map((v) => {
-            const m = VERDICT_META[v];
-            const n = places?.filter((p) => p.verdict === v).length ?? 0;
-            return (
-              <button
-                key={v}
-                className={`chip glass ${filter === v ? "on" : ""}`}
-                style={{ "--c": m.color } as React.CSSProperties}
-                onClick={() => setFilter(filter === v ? null : v)}
-              >
-                <span>{m.emoji}</span>
-                {m.label}
-                {n > 0 && <small>{n}</small>}
-              </button>
-            );
-          })}
-        </div>
-      </header>
+      )}
 
       <div className="account">
         {me ? (
