@@ -14,7 +14,8 @@ import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
 
 setWorkerUrl(workerUrl);
 import type { PlaceSummary } from "./api";
-import { NO_VERDICT, VERDICT_META, VERDICTS } from "./verdict";
+import { NO_VERDICT, VERDICT_META, type Verdict } from "./verdict";
+import { genreEmoji, mainGenre } from "./genres";
 
 const STYLE_URL = "https://tiles.openfreemap.org/styles/positron";
 const VIEW_KEY = "gohan:view";
@@ -35,7 +36,7 @@ interface Props {
   onReady(api: MapApi): void;
 }
 
-/** Draws the teardrop pin bitmaps once per verdict (2× for crisp rendering). */
+/** Draws a teardrop pin: verdict colour, genre emoji (2× for crisp rendering). */
 function pinImage(color: string, emoji: string, ring = "#ffffff") {
   const r = 2;
   const w = 44 * r;
@@ -74,7 +75,13 @@ function toGeoJSON(places: PlaceSummary[]) {
     features: places.map((p) => ({
       type: "Feature" as const,
       geometry: { type: "Point" as const, coordinates: [p.lng, p.lat] },
-      properties: { id: p.id, name: p.name, verdict: p.verdict ?? "none" },
+      properties: {
+        id: p.id,
+        name: p.name,
+        verdict: p.verdict ?? "none",
+        // Image id "pin-<verdict>-<genre key>", drawn on first use (see the resolver below)
+        icon: `pin-${p.verdict ?? "none"}-${mainGenre(p.genre) ?? "other"}`,
+      },
     })),
   };
 }
@@ -134,11 +141,14 @@ export function MapView({ places, selectedId, onSelect, padding, onReady }: Prop
 
     map.on("load", () => {
       tintBasemap(map);
-      for (const v of VERDICTS) {
-        const m = VERDICT_META[v];
-        map.addImage(`pin-${v}`, pinImage(m.color, m.emoji), { pixelRatio: 2 });
-      }
-      map.addImage("pin-none", pinImage(NO_VERDICT.color, NO_VERDICT.emoji), { pixelRatio: 2 });
+      // verdict × genre would be ~200 bitmaps: draw each one the first time a pin needs it
+      // (MapLibre 6: a resolver, not the styleimagemissing event, can supply the image)
+      map.setMissingStyleImageResolver((id) => {
+        const m = /^pin-(\w+)-(\w+)$/.exec(id);
+        if (!m || map.hasImage(id)) return;
+        const color = m[1] in VERDICT_META ? VERDICT_META[m[1] as Verdict].color : NO_VERDICT.color;
+        map.addImage(id, pinImage(color, genreEmoji(m[2] === "other" ? null : m[2])), { pixelRatio: 2 });
+      });
 
       map.addSource("places", {
         type: "geojson",
@@ -179,7 +189,7 @@ export function MapView({ places, selectedId, onSelect, padding, onReady }: Prop
         source: "places",
         filter: ["!", ["has", "point_count"]],
         layout: {
-          "icon-image": ["concat", "pin-", ["get", "verdict"]],
+          "icon-image": ["get", "icon"],
           "icon-anchor": "bottom",
           "icon-allow-overlap": true,
           "icon-size": ["interpolate", ["linear"], ["zoom"], 9, 0.75, 14, 1],
@@ -200,7 +210,7 @@ export function MapView({ places, selectedId, onSelect, padding, onReady }: Prop
         source: "places",
         filter: ["==", ["get", "id"], ""],
         layout: {
-          "icon-image": ["concat", "pin-", ["get", "verdict"]],
+          "icon-image": ["get", "icon"],
           "icon-anchor": "bottom",
           "icon-allow-overlap": true,
           "icon-size": 1.4,

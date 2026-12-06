@@ -228,6 +228,14 @@ h3 {
 .chip.on small {
   color: rgba(255, 255, 255, 0.85);
 }
+/* Verdict colour = map pin colour (the pin itself shows the genre) */
+.chip .vdot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--c);
+  box-shadow: 0 0 0 1.5px #fff;
+}
 
 .account {
   position: absolute;
