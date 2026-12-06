@@ -25,6 +25,8 @@ export interface LinkInfo {
   tabelog_url?: string;
   tabelog_rating?: number | null;
   tabelog_count?: number | null;
+  /** A photo of the shop from Tabelog (tblg.k-img.com) */
+  tabelog_image?: string;
   /** Google link without a Tabelog link: same-name shops found on Tabelog when no single one fits */
   tabelog_candidates?: TabelogCandidate[];
   warnings: string[];
@@ -348,6 +350,14 @@ export interface TabelogData {
   lng?: number;
   rating: number | null;
   count: number | null;
+  image?: string;
+}
+
+/** Only real shop photos from Tabelog's image CDN (not its generic share icon). */
+export function tabelogImage(url: string | undefined | null): string | undefined {
+  if (!url) return undefined;
+  const u = decodeEntities(url).trim();
+  return /^https:\/\/tblg\.k-img\.com\/restaurant\/images\/[\w./-]+\.(?:jpe?g|png|webp)$/i.test(u) ? u : undefined;
 }
 
 function decodeEntities(s: string) {
@@ -404,6 +414,7 @@ export function parseTabelogHtml(html: string): TabelogData {
   } else {
     out.name = decodeEntities(out.name);
   }
+  out.image = tabelogImage(html.match(/<meta property="og:image" content="([^"]+)"/)?.[1]);
   if (out.address) {
     const parsed = parseJpAddress(out.address);
     out.prefecture = parsed.prefecture;
@@ -564,6 +575,7 @@ export interface TabelogCandidate {
   genre?: string;
   tabelog_rating: number | null;
   tabelog_count: number | null;
+  image?: string;
 }
 
 export function parseTabelogList(html: string): TabelogCandidate[] {
@@ -587,6 +599,8 @@ export function parseTabelogList(html: string): TabelogCandidate[] {
       genre: genre || undefined,
       tabelog_rating: r > 0 ? r : null,
       tabelog_count: n > 0 ? n : null,
+      // The first of the item's lazy-loaded photo thumbnails
+      image: tabelogImage(part.match(/data-lazy="([^"]+)"/)?.[1]),
     });
   }
   return out;
@@ -643,7 +657,7 @@ export async function searchTabelog(env: Env, name: string): Promise<TabelogCand
   for (const c of list) {
     await cachePut(
       `tabelog:${c.tabelog_url}`,
-      { name: c.name, genre: c.genre, rating: c.tabelog_rating, count: c.tabelog_count, lite: true },
+      { name: c.name, genre: c.genre, rating: c.tabelog_rating, count: c.tabelog_count, image: c.image, lite: true },
       TABELOG_TTL,
     );
   }
@@ -667,6 +681,7 @@ async function autoTabelog(env: Env, info: LinkInfo) {
     info.tabelog_url = match.tabelog_url;
     info.tabelog_rating = match.tabelog_rating;
     info.tabelog_count = match.tabelog_count;
+    info.tabelog_image = match.image;
     info.genre ??= match.genre;
   } else if (candidates.length) {
     info.tabelog_candidates = candidates;
@@ -688,6 +703,7 @@ async function resolveTabelog(env: Env, raw: string, info: LinkInfo) {
   }
   info.tabelog_rating = t.rating;
   info.tabelog_count = t.count;
+  info.tabelog_image = t.image;
   info.name ??= t.name;
   info.address ??= t.address;
   info.prefecture ??= t.prefecture;
@@ -756,7 +772,13 @@ export async function freshRatings(
   place: { google_place_id: string | null; tabelog_url: string | null },
   opts: { cron?: boolean } = {},
 ) {
-  const out: { google_rating?: number | null; google_count?: number | null; tabelog_rating?: number | null; tabelog_count?: number | null } = {};
+  const out: {
+    google_rating?: number | null;
+    google_count?: number | null;
+    tabelog_rating?: number | null;
+    tabelog_count?: number | null;
+    tabelog_image?: string;
+  } = {};
   if (place.google_place_id) {
     const d = await googleDetails(env, place.google_place_id, ["rating", "userRatingCount"]).catch((e) => {
       console.warn("google refresh", e);
@@ -777,6 +799,8 @@ export async function freshRatings(
       out.tabelog_rating = t.rating;
       out.tabelog_count = t.count;
     }
+    // Also fills in photos for places added before photos were collected
+    if (t?.image) out.tabelog_image = t.image;
   }
   return out;
 }

@@ -42,6 +42,7 @@ export const JA: Record<string, string> = {
   // list
   "{n} 家": "{n} 件",
   "{n} 条": "{n} 件",
+  "📷 食べログ": "📷 食べログ",
   筛选结果: "絞り込み結果",
   最近动态: "最近の更新",
   还没有人记录吃过的店: "まだ誰もお店を記録していません",
@@ -60,7 +61,6 @@ export const JA: Record<string, string> = {
   "🧭 导航": "🧭 ルート案内",
   "更新中…": "更新中…",
   "↻ 刷新评分": "↻ 評価を更新",
-  "评分更新于 {time}": "評価の更新：{time}",
   朋友们怎么说: "みんなのレビュー",
   "✍️ 补上评价": "✍️ 評価を付ける",
   再记一次: "もう一度記録",
@@ -164,6 +164,8 @@ export const JA: Record<string, string> = {
   这一层还没有店: "ここにはまだお店がありません",
   全日本: "日本全国",
   全部类型: "すべてのジャンル",
+  评价: "評価",
+  全部评价: "すべての評価",
 
   // add place
   记一家店: "お店を記録",
@@ -256,6 +258,7 @@ export const EN: Record<string, string> = {
   "{n} 家": "{n} places",
   "{n} 家#one": "1 place",
   "{n} 条": "{n} reviews",
+  "📷 食べログ": "📷 Tabelog",
   "{n} 条#one": "1 review",
   筛选结果: "Results",
   最近动态: "Recent activity",
@@ -276,7 +279,6 @@ export const EN: Record<string, string> = {
   "🧭 导航": "🧭 Directions",
   "更新中…": "Updating…",
   "↻ 刷新评分": "↻ Refresh ratings",
-  "评分更新于 {time}": "Ratings updated {time}",
   朋友们怎么说: "What friends say",
   "✍️ 补上评价": "✍️ Add your verdict",
   再记一次: "Add another visit",
@@ -381,6 +383,8 @@ export const EN: Record<string, string> = {
   这一层还没有店: "No places here yet",
   全日本: "All of Japan",
   全部类型: "All genres",
+  评价: "Verdict",
+  全部评价: "All verdicts",
 
   // add place
   记一家店: "Add a place",

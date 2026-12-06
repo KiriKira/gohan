@@ -3,6 +3,7 @@ import { api, loginUrl, timeAgo, type PlaceDetail, type User } from "../api";
 import { navigate } from "../router";
 import { Avatar, ExternalRatings, VerdictBar, VerdictPill } from "./Ratings";
 import { Lightbox } from "./Lightbox";
+import { ExtImg } from "./ExtImg";
 import { GENRE_NAMES } from "../genres";
 import { PREFECTURES } from "../../shared/jp";
 import { areaName, t } from "../i18n";
@@ -104,6 +105,21 @@ export function PlacePanel({ id, me, canPost, admin, version, onChanged, toast, 
         )}
       </div>
 
+      {allPhotos.length === 0 && place.tabelog_image && (
+        // No friend photos yet: Tabelog's photo of the shop, credited and linked
+        <ExtImg
+          src={place.tabelog_image}
+          render={(img) => (
+            <div className="strip">
+              <a className="ext-photo" href={place.tabelog_url ?? undefined} target="_blank" rel="noreferrer">
+                {img}
+                <span>{t("📷 食べログ")}</span>
+              </a>
+            </div>
+          )}
+        />
+      )}
+
       {allPhotos.length > 0 && (
         <div className="strip">
           {allPhotos.map((u, i) => (
@@ -163,7 +179,6 @@ export function PlacePanel({ id, me, canPost, admin, version, onChanged, toast, 
                 {busy ? t("更新中…") : t("↻ 刷新评分")}
               </button>
             )}
-            {place.ratings_updated_at && <span className="muted small">{t("评分更新于 {time}", { time: timeAgo(place.ratings_updated_at) })}</span>}
           </div>
         </>
       )}

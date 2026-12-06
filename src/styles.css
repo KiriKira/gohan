@@ -220,22 +220,6 @@ h3 {
 .chip:hover {
   transform: translateY(-1px);
 }
-.chip.on {
-  background: var(--c);
-  color: #fff;
-  border-color: transparent;
-}
-.chip.on small {
-  color: rgba(255, 255, 255, 0.85);
-}
-/* Verdict colour = map pin colour (the pin itself shows the genre) */
-.chip .vdot {
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  background: var(--c);
-  box-shadow: 0 0 0 1.5px #fff;
-}
 
 .account {
   position: absolute;
@@ -1771,12 +1755,6 @@ textarea.body {
 }
 
 /* ---------- filter chips & drill-down ---------- */
-.chip-sep {
-  flex: none;
-  width: 1px;
-  margin: 6px 2px;
-  background: var(--line-2);
-}
 .filter-chip {
   max-width: 190px;
 }
@@ -2076,4 +2054,50 @@ textarea.body {
   border-radius: inherit;
   background: var(--accent);
   transition: width 0.6s var(--ease);
+}
+
+/* Tabelog's photo of the shop, until friends post their own */
+.ext-photo {
+  position: relative;
+  flex: none;
+  height: 168px;
+  border-radius: 16px;
+  overflow: hidden;
+  display: block;
+}
+.ext-photo img {
+  height: 100%;
+  width: auto;
+  min-width: 168px;
+  max-width: 300px;
+  object-fit: cover;
+  display: block;
+}
+.ext-photo span {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgb(0 0 0 / 0.55);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+}
+.tabelog-cand button {
+  flex-direction: row;
+  align-items: center;
+}
+.cand-thumb {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: 8px;
+  object-fit: cover;
+}
+.cand-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
 }

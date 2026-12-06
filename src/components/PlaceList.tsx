@@ -4,13 +4,18 @@ import { navigate } from "../router";
 import { VERDICT_META, NO_VERDICT } from "../verdict";
 import { ExternalRatings, VerdictPill } from "./Ratings";
 import { t } from "../i18n";
+import { ExtImg } from "./ExtImg";
 
 export function PlaceCard({ p }: { p: PlaceSummary }) {
   const m = p.verdict ? VERDICT_META[p.verdict] : NO_VERDICT;
   return (
     <button className="card" onClick={() => navigate(`/p/${p.id}`)}>
       <div className="card-thumb" style={{ "--c": m.color } as React.CSSProperties}>
-        {p.cover ? <img src={p.cover} alt="" loading="lazy" /> : <span>{m.emoji}</span>}
+        {p.cover ? (
+          <img src={p.cover} alt="" loading="lazy" />
+        ) : (
+          <ExtImg src={p.tabelog_image} fallback={<span>{m.emoji}</span>} />
+        )}
       </div>
       <div className="card-body">
         <div className="card-title">
