@@ -5,6 +5,7 @@ import type { AppEnv, Env, User } from "./env";
 import { evaluateAccess, loadAccessRow, submitRequest, USER_COLUMNS, type UserAccessRow } from "./access";
 import { ensureWebhook } from "./telegram";
 import { b64url, newId, now, randomToken, sha256 } from "./util";
+import { requestLang, tr } from "./i18n";
 
 /*
  * "Log In With Telegram" – OpenID Connect, Authorization Code flow + PKCE.
@@ -90,11 +91,13 @@ async function startSession(c: Context<AppEnv>, user: User) {
   });
 }
 
-function errorPage(message: string, status: 400 | 403 | 500 = 400) {
-  const html = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<title>登录失败</title><body style="font-family:system-ui;display:grid;place-items:center;height:100vh;margin:0;background:#f6f3ee">
-<div style="text-align:center"><div style="font-size:48px">🍚</div><h2>登录失败</h2><p style="color:#666">${message
-    .replace(/</g, "&lt;")}</p><a href="/">回到首页</a></div></body>`;
+function errorPage(c: Context<AppEnv>, message: string, status: 400 | 403 | 500 = 400) {
+  const lang = requestLang(c.req.raw);
+  const title = tr("登录失败", lang);
+  const html = `<!doctype html><html lang="${lang}"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>${title}</title><body style="font-family:system-ui;display:grid;place-items:center;height:100vh;margin:0;background:#f6f3ee">
+<div style="text-align:center;max-width:36em;padding:0 16px"><div style="font-size:48px">🍚</div><h2>${title}</h2><p style="color:#666">${tr(message, lang)
+    .replace(/</g, "&lt;")}</p><a href="/">${tr("回到首页", lang)}</a></div></body>`;
   return new Response(html, { status, headers: { "content-type": "text/html; charset=utf-8" } });
 }
 
@@ -103,7 +106,7 @@ export const auth = new Hono<AppEnv>();
 auth.get("/login", async (c) => {
   if (!clientId(c.env)) {
     if (c.env.DEV_LOGIN === "1") return c.redirect(`/auth/dev?next=${encodeURIComponent(safeNext(c.req.query("next")))}`);
-    return errorPage("服务器还没有配置 TELEGRAM_CLIENT_ID", 500);
+    return errorPage(c, "服务器还没有配置 TELEGRAM_CLIENT_ID", 500);
   }
   const cfg = await oidcConfig(c.env);
   const origin = new URL(c.req.url).origin;
@@ -142,18 +145,18 @@ auth.get("/login", async (c) => {
 auth.get("/callback", async (c) => {
   const raw = getCookie(c, FLOW_COOKIE);
   deleteCookie(c, FLOW_COOKIE, { path: "/auth" });
-  if (c.req.query("error")) return errorPage(`Telegram 返回错误：${c.req.query("error")}`);
-  if (!raw) return errorPage("登录会话已过期，请重试");
+  if (c.req.query("error")) return errorPage(c, `Telegram 返回错误：${c.req.query("error")}`);
+  if (!raw) return errorPage(c, "登录会话已过期，请重试");
 
   let flow: { state: string; nonce: string; verifier: string; next: string };
   try {
     const json = atob(raw.replace(/-/g, "+").replace(/_/g, "/"));
     flow = JSON.parse(new TextDecoder().decode(Uint8Array.from(json, (ch) => ch.charCodeAt(0))));
   } catch {
-    return errorPage("登录会话无效，请重试");
+    return errorPage(c, "登录会话无效，请重试");
   }
   const code = c.req.query("code");
-  if (!code || c.req.query("state") !== flow.state) return errorPage("state 校验失败，请重试");
+  if (!code || c.req.query("state") !== flow.state) return errorPage(c, "state 校验失败，请重试");
 
   const cfg = await oidcConfig(c.env);
   const origin = new URL(c.req.url).origin;
@@ -174,10 +177,10 @@ auth.get("/callback", async (c) => {
   });
   if (!tokenRes.ok) {
     console.error("token exchange failed", tokenRes.status, await tokenRes.text());
-    return errorPage("与 Telegram 交换令牌失败", 500);
+    return errorPage(c, "与 Telegram 交换令牌失败", 500);
   }
   const { id_token } = (await tokenRes.json()) as { id_token?: string };
-  if (!id_token) return errorPage("Telegram 没有返回 id_token", 500);
+  if (!id_token) return errorPage(c, "Telegram 没有返回 id_token", 500);
 
   if (!jwks || jwksUri !== cfg.jwks_uri) {
     jwks = createRemoteJWKSet(new URL(cfg.jwks_uri));
@@ -192,9 +195,9 @@ auth.get("/callback", async (c) => {
     }));
   } catch (e) {
     console.error("id_token verification failed", e);
-    return errorPage("身份令牌校验失败", 500);
+    return errorPage(c, "身份令牌校验失败", 500);
   }
-  if (claims.nonce !== undefined && claims.nonce !== flow.nonce) return errorPage("nonce 校验失败");
+  if (claims.nonce !== undefined && claims.nonce !== flow.nonce) return errorPage(c, "nonce 校验失败");
 
   // `id` is the numeric Telegram user id and only arrives with the `profile` scope. `sub` is a
   // separate subject identifier whose relation to the user id isn't documented, so it is never used
@@ -213,6 +216,7 @@ auth.get("/callback", async (c) => {
     // Telegram only releases the `profile` claims for RS256-signed tokens; with EdDSA / ES256K it
     // silently drops everything but `openid`.
     return errorPage(
+      c,
       claims.name === undefined && claims.preferred_username === undefined
         ? `Telegram 没有返回用户资料（id_token 签名算法：${alg ?? "未知"}）。请在 BotFather › Bot Settings › Web Login › Advanced 把 ID token 签名算法改成 RS256。`
         : "无法识别 Telegram 用户 id",

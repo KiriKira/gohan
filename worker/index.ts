@@ -25,6 +25,7 @@ import {
 } from "./service";
 import { burst, meter, usageToday, type Cost } from "./limits";
 import { HttpError, parseVerdict } from "./util";
+import { requestLang, tr } from "./i18n";
 
 const app = new Hono<AppEnv>();
 
@@ -34,6 +35,21 @@ app.onError((err, c) => {
   }
   console.error(err);
   return c.json({ error: "服务器出错了" }, 500);
+});
+
+// Error messages are written in Chinese: translate them for the caller's language
+app.use("*", async (c, next) => {
+  await next();
+  if (c.res.status < 400 || !c.res.headers.get("content-type")?.includes("application/json")) return;
+  const lang = requestLang(c.req.raw);
+  if (lang === "zh") return;
+  const body = (await c.res.clone().json().catch(() => null)) as { error?: unknown } | null;
+  if (!body || typeof body.error !== "string") return;
+  const headers = new Headers(c.res.headers);
+  headers.delete("content-length");
+  const status = c.res.status;
+  c.res = undefined; // replace, don't merge the old headers in
+  c.res = new Response(JSON.stringify({ ...body, error: tr(body.error, lang) }), { status, headers });
 });
 
 // Token requests are throttled per IP before the token is even looked up, so a flood of
@@ -183,6 +199,8 @@ api.delete("/reviews/:id", requireUser, async (c) => {
 api.post("/resolve", requireUser, async (c) => {
   const { google_url, tabelog_url } = await c.req.json<{ google_url?: string; tabelog_url?: string }>();
   const info = await resolveLinks(c.env, { google_url, tabelog_url });
+  const lang = requestLang(c.req.raw);
+  info.warnings = info.warnings.map((w) => tr(w, lang));
   const existing = await c.env.DB.prepare(
     "SELECT id FROM places WHERE (google_place_id IS NOT NULL AND google_place_id = ?1) OR (tabelog_url IS NOT NULL AND tabelog_url = ?2)",
   )

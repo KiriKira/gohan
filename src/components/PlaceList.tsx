@@ -3,6 +3,7 @@ import { timeAgo } from "../api";
 import { navigate } from "../router";
 import { VERDICT_META, NO_VERDICT } from "../verdict";
 import { ExternalRatings, VerdictPill } from "./Ratings";
+import { t } from "../i18n";
 
 export function PlaceCard({ p }: { p: PlaceSummary }) {
   const m = p.verdict ? VERDICT_META[p.verdict] : NO_VERDICT;
@@ -22,7 +23,7 @@ export function PlaceCard({ p }: { p: PlaceSummary }) {
           <VerdictPill verdict={p.verdict} size="sm" />
           <ExternalRatings place={p} compact />
           <span className="muted small grow-right">
-            {p.review_count ? `${p.review_count} 条 · ` : ""}
+            {p.review_count ? t("{n} 条", { n: p.review_count }) + " · " : ""}
             {timeAgo(p.last_activity)}
           </span>
         </div>
@@ -35,21 +36,21 @@ export function PlaceList({ places, total, filtered }: { places: PlaceSummary[];
   return (
     <div className="list">
       <div className="list-head">
-        <h2>{filtered ? "筛选结果" : "最近动态"}</h2>
-        <span className="muted">{filtered ? `${places.length} / ${total}` : `${total}`} 家</span>
+        <h2>{filtered ? t("筛选结果") : t("最近动态")}</h2>
+        <span className="muted">{t("{n} 家", { n: filtered ? `${places.length} / ${total}` : total })}</span>
       </div>
       {places.length === 0 ? (
         <div className="empty">
           <div className="empty-emoji">🍜</div>
           {total === 0 ? (
             <>
-              <p>还没有人记录吃过的店</p>
+              <p>{t("还没有人记录吃过的店")}</p>
               <button className="btn primary" onClick={() => navigate("/add")}>
-                记第一家
+                {t("记第一家")}
               </button>
             </>
           ) : (
-            <p>没有符合条件的店</p>
+            <p>{t("没有符合条件的店")}</p>
           )}
         </div>
       ) : (

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, fmtCount, type Candidate, type LinkInfo } from "../api";
 import { navigate } from "../router";
 import { GENRE_NAMES } from "../genres";
+import { t } from "../i18n";
 
 type Mode = "link" | "search" | "manual";
 
@@ -36,22 +37,22 @@ export function AddPlace({ googleEnabled, mapCenter, pickLocation, onCreated, to
   const onLinkInput = (value: string) => {
     const urls = value.match(/https?:\/\/\S+/g) ?? [];
     let g = google;
-    let t = tabelog;
+    let tb = tabelog;
     for (const u of urls) {
       if (isGoogle(u)) g = u;
-      else if (isTabelog(u)) t = u;
+      else if (isTabelog(u)) tb = u;
     }
     if (!urls.length) return false;
     setGoogle(g);
-    setTabelog(t);
+    setTabelog(tb);
     return true;
   };
 
   useEffect(() => {
     if (mode !== "link") return;
     const g = isGoogle(google) ? google.trim() : "";
-    const t = isTabelog(tabelog) ? tabelog.trim() : "";
-    if (!g && !t) {
+    const tb = isTabelog(tabelog) ? tabelog.trim() : "";
+    if (!g && !tb) {
       setInfo(null);
       return;
     }
@@ -59,7 +60,7 @@ export function AddPlace({ googleEnabled, mapCenter, pickLocation, onCreated, to
     setResolving(true);
     const timer = setTimeout(async () => {
       try {
-        const res = await api.resolve({ google_url: g || undefined, tabelog_url: t || undefined });
+        const res = await api.resolve({ google_url: g || undefined, tabelog_url: tb || undefined });
         if (my !== seq.current) return;
         setInfo(res);
         setPlaceId(null);
@@ -117,10 +118,10 @@ export function AddPlace({ googleEnabled, mapCenter, pickLocation, onCreated, to
       });
       onCreated();
       if (res.created) {
-        toast("已添加，顺手写个点评吧");
+        toast(t("已添加，顺手写个点评吧"));
         navigate(`/p/${res.place.id}/review`, true);
       } else {
-        toast("这家店已经有人记过了");
+        toast(t("这家店已经有人记过了"));
         navigate(`/p/${res.place.id}`, true);
       }
     } catch (e) {
@@ -133,18 +134,18 @@ export function AddPlace({ googleEnabled, mapCenter, pickLocation, onCreated, to
   return (
     <div className="add">
       <div className="detail-top">
-        <button className="icon-btn" onClick={() => navigate("/")} aria-label="返回">
+        <button className="icon-btn" onClick={() => navigate("/")} aria-label={t("返回")}>
           ←
         </button>
-        <h2 className="grow">记一家店</h2>
+        <h2 className="grow">{t("记一家店")}</h2>
       </div>
 
       <div className="seg">
         {(
           [
-            ["link", "🔗 粘贴链接"],
-            ...(googleEnabled ? [["search", "🔍 搜索"]] : []),
-            ["manual", "📍 手动"],
+            ["link", t("🔗 粘贴链接")],
+            ...(googleEnabled ? [["search", t("🔍 搜索")]] : []),
+            ["manual", t("📍 手动")],
           ] as [Mode, string][]
         ).map(([m, label]) => (
           <button
@@ -164,7 +165,7 @@ export function AddPlace({ googleEnabled, mapCenter, pickLocation, onCreated, to
 
       {mode === "link" && (
         <div className="stack">
-          <p className="muted small">贴上 Google Maps 或 食べログ 的店铺链接（两个都贴最好），会自动识别店名、位置和评分。</p>
+          <p className="muted small">{t("贴上 Google Maps 或 食べログ 的店铺链接（两个都贴最好），会自动识别店名、位置和评分。")}</p>
           <label className="field">
             <span>Google Maps</span>
             <input
@@ -185,7 +186,7 @@ export function AddPlace({ googleEnabled, mapCenter, pickLocation, onCreated, to
               onChange={(e) => setTabelog(e.target.value)}
             />
           </label>
-          {resolving && <div className="resolving">识别中…</div>}
+          {resolving && <div className="resolving">{t("识别中…")}</div>}
         </div>
       )}
 
@@ -195,7 +196,7 @@ export function AddPlace({ googleEnabled, mapCenter, pickLocation, onCreated, to
         <div className="preview">
           {info?.existing_id && (
             <button className="notice" onClick={() => navigate(`/p/${info.existing_id}`)}>
-              这家店已经在地图上了 → 去看看
+              {t("这家店已经在地图上了 → 去看看")}
             </button>
           )}
           {info && (info.google_rating != null || info.tabelog_rating != null) && (
@@ -219,19 +220,19 @@ export function AddPlace({ googleEnabled, mapCenter, pickLocation, onCreated, to
           ))}
           {mode === "link" && !isTabelog(tabelog) && info?.tabelog_url && (
             <p className="muted small">
-              已自动关联食べログ：
+              {t("已自动关联食べログ：")}
               <a href={info.tabelog_url} target="_blank" rel="noreferrer">
-                打开看看 ↗
+                {t("打开看看 ↗")}
               </a>
-              （不对的话把正确的链接贴到上面）
+              {t("（不对的话把正确的链接贴到上面）")}
             </p>
           )}
           {mode === "link" && !isTabelog(tabelog) && !info?.tabelog_url && !!info?.name && (
             <p className="muted small">
               <a href={tabelogSearchUrl(info.name)} target="_blank" rel="noreferrer">
-                去食べログ 搜「{info.name}」↗
+                {t("去食べログ 搜「{name}」↗", { name: info.name })}
               </a>
-              ，找到后把店铺链接贴到上面
+              {t("，找到后把店铺链接贴到上面")}
             </p>
           )}
           {mode === "link" && !isTabelog(tabelog) && !!info?.tabelog_candidates?.length && (
@@ -244,7 +245,7 @@ export function AddPlace({ googleEnabled, mapCenter, pickLocation, onCreated, to
                       {[c.station, c.tabelog_rating != null ? `★${c.tabelog_rating.toFixed(2)}` : null].filter(Boolean).join(" · ")}
                     </small>
                   </button>
-                  <a href={c.tabelog_url} target="_blank" rel="noreferrer" aria-label="在食べログ 打开">
+                  <a href={c.tabelog_url} target="_blank" rel="noreferrer" aria-label={t("在食べログ 打开")}>
                     ↗
                   </a>
                 </div>
@@ -252,12 +253,12 @@ export function AddPlace({ googleEnabled, mapCenter, pickLocation, onCreated, to
             </div>
           )}
           <label className="field">
-            <span>店名</span>
+            <span>{t("店名")}</span>
             <input value={form.name} placeholder="一蘭 渋谷店" onChange={(e) => setForm({ ...form, name: e.target.value })} />
           </label>
           <div className="row2">
             <label className="field">
-              <span>类型</span>
+              <span>{t("类型")}</span>
               <input list="genre-list" value={form.genre} placeholder="ラーメン" onChange={(e) => setForm({ ...form, genre: e.target.value })} />
               <datalist id="genre-list">
                 {GENRE_NAMES.map((g) => (
@@ -266,8 +267,8 @@ export function AddPlace({ googleEnabled, mapCenter, pickLocation, onCreated, to
               </datalist>
             </label>
             <label className="field">
-              <span>市区町村</span>
-              <input value={form.area} placeholder="留空自动识别" onChange={(e) => setForm({ ...form, area: e.target.value })} />
+              <span>{t("市区町村")}</span>
+              <input value={form.area} placeholder={t("留空自动识别")} onChange={(e) => setForm({ ...form, area: e.target.value })} />
             </label>
           </div>
           <div className="loc">
@@ -276,20 +277,20 @@ export function AddPlace({ googleEnabled, mapCenter, pickLocation, onCreated, to
                 📍 {coords.lat.toFixed(5)}, {coords.lng.toFixed(5)}
               </span>
             ) : (
-              <span className="warn small">还没有位置</span>
+              <span className="warn small">{t("还没有位置")}</span>
             )}
             <button className="btn sm" onClick={pick}>
-              {coords ? "调整位置" : "在地图上选点"}
+              {coords ? t("调整位置") : t("在地图上选点")}
             </button>
           </div>
           {mode !== "link" && (
             <label className="field">
-              <span>食べログ 链接（可选）</span>
+              <span>{t("食べログ 链接（可选）")}</span>
               <input value={tabelog} placeholder="https://tabelog.com/…" onChange={(e) => setTabelog(e.target.value)} />
             </label>
           )}
           <button className="btn primary block lg" disabled={!canSubmit} onClick={submit}>
-            {busy ? "添加中…" : "添加到地图"}
+            {busy ? t("添加中…") : t("添加到地图")}
           </button>
         </div>
       )}
@@ -308,7 +309,7 @@ function GoogleSearch({ center, onPick, selected }: { center(): { lat: number; l
     }
     let live = true;
     setLoading(true);
-    const t = setTimeout(async () => {
+    const timer = setTimeout(async () => {
       try {
         const r = await api.search(q, center());
         if (live) setResults(r.results);
@@ -318,14 +319,14 @@ function GoogleSearch({ center, onPick, selected }: { center(): { lat: number; l
     }, 400);
     return () => {
       live = false;
-      clearTimeout(t);
+      clearTimeout(timer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [q]);
   return (
     <div className="stack">
-      <input className="search-input" autoFocus placeholder="店名 + 地区，例如「すしざんまい 築地」" value={q} onChange={(e) => setQ(e.target.value)} />
-      {loading && <div className="resolving">搜索中…</div>}
+      <input className="search-input" autoFocus placeholder={t("店名 + 地区，例如「すしざんまい 築地」")} value={q} onChange={(e) => setQ(e.target.value)} />
+      {loading && <div className="resolving">{t("搜索中…")}</div>}
       <ul className="candidates">
         {results.map((c) => (
           <li key={c.google_place_id}>

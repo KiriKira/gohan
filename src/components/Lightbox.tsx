@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { t } from "../i18n";
 
 export function Lightbox({ photos, start, onClose }: { photos: string[]; start: number; onClose(): void }) {
   const [i, setI] = useState(start);
@@ -37,7 +38,7 @@ export function Lightbox({ photos, start, onClose }: { photos: string[]; start: 
           </div>
         </>
       )}
-      <button className="lb-close" aria-label="关闭">
+      <button className="lb-close" aria-label={t("关闭")}>
         ✕
       </button>
     </div>

@@ -12,6 +12,8 @@ import { AddPlace } from "./components/AddPlace";
 import { Settings } from "./components/Settings";
 import { Avatar } from "./components/Ratings";
 import { LoginGate, PendingNotice } from "./components/Access";
+import { t } from "./i18n";
+import { LangSwitch } from "./components/LangSwitch";
 
 function useMedia(q: string) {
   const [m, setM] = useState(() => matchMedia(q).matches);
@@ -93,10 +95,10 @@ export function App() {
     if (!me || canPost) return;
     const on = () => document.visibilityState === "visible" && refreshMe();
     document.addEventListener("visibilitychange", on);
-    const t = setInterval(on, 60000);
+    const timer = setInterval(on, 60000);
     return () => {
       document.removeEventListener("visibilitychange", on);
-      clearInterval(t);
+      clearInterval(timer);
     };
   }, [me, canPost, refreshMe]);
 
@@ -134,7 +136,7 @@ export function App() {
     const pool = filtered.length ? filtered : places ?? [];
     const target = pickRandom(pool, route.id);
     if (!target) {
-      toast("还没有店可以随便 🙃");
+      toast(t("还没有店可以随便 🙃"));
       return;
     }
     const frames = Array.from({ length: Math.min(12, Math.max(6, pool.length * 2)) }, () => pool[Math.floor(Math.random() * pool.length)]);
@@ -211,12 +213,12 @@ export function App() {
     await api.logout();
     setMe(null);
     navigate("/");
-    toast("已退出");
+    toast(t("已退出"));
   };
 
   const requireLogin = (to: string) => {
     if (!me) location.href = `/auth/login?next=${encodeURIComponent(to)}`;
-    else if (!canPost) toast(access?.status === "rejected" ? "你的申请没有通过" : "还在等待管理员审批");
+    else if (!canPost) toast(access?.status === "rejected" ? t("你的申请没有通过") : t("还在等待管理员审批"));
     else navigate(to);
   };
   const pendingNotice =
@@ -226,7 +228,7 @@ export function App() {
   const pendingPage = (
     <div>
       <div className="detail-top">
-        <button className="icon-btn" onClick={() => history.back()} aria-label="返回">
+        <button className="icon-btn" onClick={() => history.back()} aria-label={t("返回")}>
           ←
         </button>
       </div>
@@ -354,25 +356,25 @@ export function App() {
           <span className="slot-name" key={`n${slot.step}`}>
             {slot.name}
           </span>
-          {slot.done && <span className="slot-tag">就它了！</span>}
+          {slot.done && <span className="slot-tag">{t("就它了！")}</span>}
         </div>
       )}
 
       <div className="account">
         {me ? (
-          <button className="glass account-btn" onClick={() => navigate("/settings")} title="设置">
+          <button className="glass account-btn" onClick={() => navigate("/settings")} title={t("设置")}>
             <Avatar user={me} size={34} />
             {(pendingCount > 0 || (access && !canPost)) && <span className="pending-dot" />}
           </button>
         ) : (
-          <a className="btn tg" href={loginUrl()} aria-label="Telegram 登录">
-            <TelegramIcon /> <span className="label">登录</span>
+          <a className="btn tg" href={loginUrl()} aria-label={t("Telegram 登录")}>
+            <TelegramIcon /> <span className="label">{t("登录")}</span>
           </a>
         )}
       </div>
 
       {!mobile && route.view === "home" && !picking && (
-        <button className="glass panel-toggle" onClick={() => setPanelOpen((x) => !x)} title={panelOpen ? "收起列表" : "展开列表"}>
+        <button className="glass panel-toggle" onClick={() => setPanelOpen((x) => !x)} title={panelOpen ? t("收起列表") : t("展开列表")}>
           {panelOpen ? "‹" : "›"}
         </button>
       )}
@@ -397,11 +399,11 @@ export function App() {
 
       {!picking && (
         <div className="fabs" style={mobile ? { bottom: `calc(${sheetHeights[sheet]} + 14px)` } : undefined}>
-          <button className="glass fab-sm" onClick={() => mapApi.current?.locate()} title="我的位置" aria-label="我的位置">
+          <button className="glass fab-sm" onClick={() => mapApi.current?.locate()} title={t("我的位置")} aria-label={t("我的位置")}>
             <LocateIcon />
           </button>
           {route.view !== "add" && (
-            <button className="fab" onClick={() => requireLogin("/add")} title="记一家" aria-label="记一家">
+            <button className="fab" onClick={() => requireLogin("/add")} title={t("记一家")} aria-label={t("记一家")}>
               <PlusIcon />
             </button>
           )}
@@ -415,13 +417,13 @@ export function App() {
             <div className="cross-shadow" />
           </div>
           <div className="pickbar glass-strong">
-            <span>拖动地图，把 📍 对准店门口</span>
+            <span>{t("拖动地图，把 📍 对准店门口")}</span>
             <div className="row-end">
               <button className="btn ghost" onClick={() => finishPick(false)}>
-                取消
+                {t("取消")}
               </button>
               <button className="btn primary" onClick={() => finishPick(true)}>
-                就是这里
+                {t("就是这里")}
               </button>
             </div>
           </div>
@@ -474,10 +476,11 @@ function LoginPrompt() {
   return (
     <div className="empty">
       <div className="empty-emoji">🔐</div>
-      <p>这个操作需要先登录</p>
+      <p>{t("这个操作需要先登录")}</p>
       <a className="btn tg" href={loginUrl()}>
-        <TelegramIcon /> 用 Telegram 登录
+        <TelegramIcon /> {t("用 Telegram 登录")}
       </a>
+      <LangSwitch compact />
     </div>
   );
 }
