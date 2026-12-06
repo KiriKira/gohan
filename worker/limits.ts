@@ -1,0 +1,108 @@
+import type { Env } from "./env";
+import { HttpError } from "./util";
+
+/*
+ * Limits for API-token traffic (MCP and scripts), sized for the Cloudflare free plan:
+ *
+ *   Workers   100k requests/day, 10 ms CPU and 50 external subrequests per request
+ *   D1        5M rows read/day, 100k rows written/day
+ *   R2        1M writes (Class A)/month, 10 GB storage
+ *
+ * Two layers:
+ *   1. Burst: the Rate Limiting binding (per user, per Cloudflare location, no D1 cost).
+ *   2. Daily quota: one UPSERT into `usage` per metered call. Per user and for the whole site,
+ *      reset at 00:00 UTC (09:00 JST), the same moment Cloudflare resets its daily limits.
+ *
+ * Friends using the website are not metered: the risk is a runaway agent or script.
+ */
+
+export interface Usage {
+  calls: number;
+  writes: number;
+  photos: number;
+  lookups: number;
+}
+export type Cost = Partial<Usage>;
+
+const DEFAULT_USER: Usage = { calls: 600, writes: 150, photos: 120, lookups: 60 };
+const DEFAULT_GLOBAL = { calls: 20_000, lookups: 300 };
+
+function parseList(s: string | undefined): number[] {
+  return (s ?? "").split(",").map((x) => Number(x.trim()));
+}
+
+export function quotas(env: Env) {
+  const u = parseList(env.TOKEN_DAILY_QUOTA);
+  const g = parseList(env.TOKEN_GLOBAL_QUOTA);
+  const pick = (v: number | undefined, d: number) => (v !== undefined && Number.isFinite(v) && v > 0 ? v : d);
+  return {
+    user: {
+      calls: pick(u[0], DEFAULT_USER.calls),
+      writes: pick(u[1], DEFAULT_USER.writes),
+      photos: pick(u[2], DEFAULT_USER.photos),
+      lookups: pick(u[3], DEFAULT_USER.lookups),
+    },
+    global: { calls: pick(g[0], DEFAULT_GLOBAL.calls), lookups: pick(g[1], DEFAULT_GLOBAL.lookups) },
+  };
+}
+
+export const today = () => new Date().toISOString().slice(0, 10);
+
+const LABEL: Record<keyof Usage, string> = { calls: "调用", writes: "写入", photos: "照片", lookups: "外部评分查询" };
+
+/** Short burst check. Missing binding (tests, older config) = no burst limit. */
+export async function burst(env: Env, key: string, kind: "any" | "write" = "any") {
+  const limiter = kind === "write" ? env.WRITE_LIMITER : env.TOKEN_LIMITER;
+  if (!limiter) return;
+  const { success } = await limiter.limit({ key });
+  if (!success) {
+    throw new HttpError(429, kind === "write" ? "写得太快了，歇一分钟再继续" : "请求太频繁了，歇一分钟再继续");
+  }
+}
+
+/**
+ * Counts a call against today's quota and throws 429 when it goes over.
+ * The usage is recorded first (one row write), so retries after a refusal keep counting:
+ * a looping client stays refused until the reset.
+ */
+export async function meter(env: Env, userId: number, cost: Cost): Promise<Usage> {
+  const c = { calls: cost.calls ?? 1, writes: cost.writes ?? 0, photos: cost.photos ?? 0, lookups: cost.lookups ?? 0 };
+  const day = today();
+  const [mine, all] = await env.DB.batch<any>([
+    env.DB.prepare(
+      `INSERT INTO usage (day, user_id, calls, writes, photos, lookups) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+       ON CONFLICT (day, user_id) DO UPDATE SET
+         calls = calls + excluded.calls, writes = writes + excluded.writes,
+         photos = photos + excluded.photos, lookups = lookups + excluded.lookups
+       RETURNING calls, writes, photos, lookups`,
+    ).bind(day, userId, c.calls, c.writes, c.photos, c.lookups),
+    env.DB.prepare("SELECT COALESCE(SUM(calls), 0) AS calls, COALESCE(SUM(lookups), 0) AS lookups FROM usage WHERE day = ?1").bind(day),
+  ]);
+  const used = mine.results[0] as Usage;
+  const total = all.results[0] as { calls: number; lookups: number };
+  const q = quotas(env);
+  for (const k of Object.keys(LABEL) as (keyof Usage)[]) {
+    if (c[k] > 0 && used[k] > q.user[k]) {
+      throw new HttpError(429, `今天的${LABEL[k]}额度用完了（${q.user[k]} 次），北京时间 08:00 / 日本时间 09:00 重置`);
+    }
+  }
+  if (total.calls > q.global.calls) throw new HttpError(429, "全站今天的 API 额度用完了，明天再来");
+  if (c.lookups > 0 && total.lookups > q.global.lookups) {
+    throw new HttpError(429, "全站今天的外部评分查询额度用完了，明天再来（网页上手动加店不受影响）");
+  }
+  return used;
+}
+
+export async function usageToday(env: Env, userId: number) {
+  const row = await env.DB.prepare("SELECT calls, writes, photos, lookups FROM usage WHERE day = ?1 AND user_id = ?2")
+    .bind(today(), userId)
+    .first<Usage>();
+  const q = quotas(env).user;
+  const used = row ?? { calls: 0, writes: 0, photos: 0, lookups: 0 };
+  return {
+    day: today(),
+    resets_at: new Date(Date.parse(`${today()}T00:00:00Z`) + 86_400_000).toISOString(),
+    used,
+    limit: q,
+  };
+}

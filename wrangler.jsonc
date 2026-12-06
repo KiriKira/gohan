@@ -1,0 +1,60 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "gohan",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true },
+  "assets": {
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/auth/*", "/mcp", "/mcp/*", "/photos/*", "/telegram/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "gohan",
+      // Replace with the id printed by `wrangler d1 create gohan`
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "r2_buckets": [{ "binding": "PHOTOS", "bucket_name": "gohan-photos" }],
+  "triggers": {
+    // Hourly, small batches: refresh stale Google / Tabelog ratings, fill missing areas, clean up
+    // unused uploads. Each run stays well inside the free plan per-invocation limits.
+    "crons": ["17 * * * *"]
+  },
+  "vars": {
+    // Your bot's numeric id (the part before ":" in the bot token). Optional if TELEGRAM_BOT_TOKEN is set.
+    "TELEGRAM_CLIENT_ID": "",
+    // The friends group's chat id (e.g. -1001234567890). Members are let in automatically,
+    // everyone else needs approval from a group admin. Send /chatid in the group to get it.
+    "TELEGRAM_GROUP_ID": "",
+    // Optional: post approval requests to another chat instead of the group
+    "TELEGRAM_NOTIFY_CHAT_ID": "",
+    // Manual whitelist: comma separated Telegram user ids that are always allowed
+    "ALLOWED_TELEGRAM_IDS": "",
+    // Extra approvers besides the group's admins
+    "ADMIN_TELEGRAM_IDS": "",
+    // Who can browse: "members" = only approved people (default), "public" = everyone.
+    // This is just the default; admins can switch it any time in 设置 › 站点设置.
+    "VIEW_MODE": "members",
+    // Set to "1" only for local development: enables /auth/dev fake login
+    "DEV_LOGIN": "",
+    // Daily quotas for API-token traffic (MCP + scripts), sized for the Workers free plan.
+    // Format "calls,writes,photos,lookups" per user per day (UTC). Empty = defaults 600,150,120,60.
+    "TOKEN_DAILY_QUOTA": "",
+    // Whole site, all tokens together: "calls,lookups" per day. Empty = defaults 20000,300.
+    "TOKEN_GLOBAL_QUOTA": ""
+  },
+  // Burst limits per user (and per IP for unauthenticated MCP calls). Counted per Cloudflare
+  // location, so they are approximate. namespace_id must be unique within your account.
+  "ratelimits": [
+    { "name": "TOKEN_LIMITER", "namespace_id": "4301", "simple": { "limit": 60, "period": 60 } },
+    { "name": "WRITE_LIMITER", "namespace_id": "4302", "simple": { "limit": 15, "period": 60 } }
+  ]
+  // Secrets (wrangler secret put …):
+  //   TELEGRAM_CLIENT_SECRET   – from BotFather › Bot Settings › Web Login
+  //   TELEGRAM_BOT_TOKEN       – the bot's token, for the group check & approval messages
+  //   GOOGLE_MAPS_API_KEY      – Places API (New) key, for Google ratings & search
+}

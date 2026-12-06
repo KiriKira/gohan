@@ -1,0 +1,306 @@
+import { useEffect, useRef, useState } from "react";
+import { api, fmtCount, type Candidate, type LinkInfo } from "../api";
+import { navigate } from "../router";
+import { GENRE_NAMES } from "../genres";
+
+type Mode = "link" | "search" | "manual";
+
+interface Props {
+  googleEnabled: boolean;
+  mapCenter(): { lat: number; lng: number };
+  pickLocation(): Promise<{ lat: number; lng: number } | null>;
+  onCreated(): void;
+  toast(m: string): void;
+}
+
+const isGoogle = (s: string) => /(google\.[a-z.]+\/maps|maps\.app\.goo\.gl|goo\.gl\/maps|maps\.google\.)/i.test(s);
+const isTabelog = (s: string) => /tabelog\.com/i.test(s);
+
+export function AddPlace({ googleEnabled, mapCenter, pickLocation, onCreated, toast }: Props) {
+  const [mode, setMode] = useState<Mode>("link");
+  const [google, setGoogle] = useState("");
+  const [tabelog, setTabelog] = useState("");
+  const [info, setInfo] = useState<LinkInfo | null>(null);
+  const [resolving, setResolving] = useState(false);
+  const [placeId, setPlaceId] = useState<string | null>(null);
+  const [form, setForm] = useState({ name: "", genre: "", area: "", address: "" });
+  const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const seq = useRef(0);
+
+  // Smart paste: put each link in the right box, whichever box it was pasted into
+  const onLinkInput = (value: string) => {
+    const urls = value.match(/https?:\/\/\S+/g) ?? [];
+    let g = google;
+    let t = tabelog;
+    for (const u of urls) {
+      if (isGoogle(u)) g = u;
+      else if (isTabelog(u)) t = u;
+    }
+    if (!urls.length) return false;
+    setGoogle(g);
+    setTabelog(t);
+    return true;
+  };
+
+  useEffect(() => {
+    if (mode !== "link") return;
+    const g = isGoogle(google) ? google.trim() : "";
+    const t = isTabelog(tabelog) ? tabelog.trim() : "";
+    if (!g && !t) {
+      setInfo(null);
+      return;
+    }
+    const my = ++seq.current;
+    setResolving(true);
+    const timer = setTimeout(async () => {
+      try {
+        const res = await api.resolve({ google_url: g || undefined, tabelog_url: t || undefined });
+        if (my !== seq.current) return;
+        setInfo(res);
+        setPlaceId(null);
+        setForm({ name: res.name ?? "", genre: res.genre ?? "", area: res.area ?? "", address: res.address ?? "" });
+        setCoords(res.lat != null && res.lng != null ? { lat: res.lat, lng: res.lng } : null);
+      } catch (e) {
+        if (my === seq.current) toast((e as Error).message);
+      } finally {
+        if (my === seq.current) setResolving(false);
+      }
+    }, 450);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [google, tabelog, mode]);
+
+  const pickCandidate = (c: Candidate) => {
+    setPlaceId(c.google_place_id);
+    setInfo({
+      warnings: [],
+      name: c.name,
+      address: c.address,
+      area: c.area,
+      genre: c.genre,
+      lat: c.lat,
+      lng: c.lng,
+      google_url: c.google_url,
+      google_rating: c.google_rating,
+      google_count: c.google_count,
+    });
+    setForm({ name: c.name, genre: c.genre ?? "", area: c.area ?? "", address: c.address ?? "" });
+    setCoords(c.lat != null && c.lng != null ? { lat: c.lat, lng: c.lng } : null);
+  };
+
+  const pick = async () => {
+    const c = await pickLocation();
+    if (c) setCoords(c);
+  };
+
+  const canSubmit = !!form.name.trim() && !!coords && !busy;
+
+  const submit = async () => {
+    if (!canSubmit) return;
+    setBusy(true);
+    try {
+      const res = await api.createPlace({
+        name: form.name,
+        genre: form.genre,
+        area: form.area,
+        address: form.address,
+        lat: coords!.lat,
+        lng: coords!.lng,
+        google_url: mode === "link" && isGoogle(google) ? google.trim() : undefined,
+        tabelog_url: isTabelog(tabelog) ? tabelog.trim() : undefined,
+        google_place_id: placeId ?? undefined,
+      });
+      onCreated();
+      if (res.created) {
+        toast("已添加，顺手写个点评吧");
+        navigate(`/p/${res.place.id}/review`, true);
+      } else {
+        toast("这家店已经有人记过了");
+        navigate(`/p/${res.place.id}`, true);
+      }
+    } catch (e) {
+      toast((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="add">
+      <div className="detail-top">
+        <button className="icon-btn" onClick={() => navigate("/")} aria-label="返回">
+          ←
+        </button>
+        <h2 className="grow">记一家店</h2>
+      </div>
+
+      <div className="seg">
+        {(
+          [
+            ["link", "🔗 粘贴链接"],
+            ...(googleEnabled ? [["search", "🔍 搜索"]] : []),
+            ["manual", "📍 手动"],
+          ] as [Mode, string][]
+        ).map(([m, label]) => (
+          <button
+            key={m}
+            className={mode === m ? "on" : ""}
+            onClick={() => {
+              setMode(m);
+              setInfo(null);
+              setPlaceId(null);
+              if (m === "manual") setCoords(null);
+            }}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {mode === "link" && (
+        <div className="stack">
+          <p className="muted small">贴上 Google Maps 或 食べログ 的店铺链接（两个都贴最好），会自动识别店名、位置和评分。</p>
+          <label className="field">
+            <span>Google Maps</span>
+            <input
+              inputMode="url"
+              placeholder="https://maps.app.goo.gl/…"
+              value={google}
+              onPaste={(e) => onLinkInput(e.clipboardData.getData("text")) && e.preventDefault()}
+              onChange={(e) => setGoogle(e.target.value)}
+            />
+          </label>
+          <label className="field">
+            <span>食べログ</span>
+            <input
+              inputMode="url"
+              placeholder="https://tabelog.com/tokyo/A1303/…"
+              value={tabelog}
+              onPaste={(e) => onLinkInput(e.clipboardData.getData("text")) && e.preventDefault()}
+              onChange={(e) => setTabelog(e.target.value)}
+            />
+          </label>
+          {resolving && <div className="resolving">识别中…</div>}
+        </div>
+      )}
+
+      {mode === "search" && <GoogleSearch center={mapCenter} onPick={pickCandidate} selected={placeId} />}
+
+      {(info || mode === "manual") && (
+        <div className="preview">
+          {info?.existing_id && (
+            <button className="notice" onClick={() => navigate(`/p/${info.existing_id}`)}>
+              这家店已经在地图上了 → 去看看
+            </button>
+          )}
+          {info && (info.google_rating != null || info.tabelog_rating != null) && (
+            <div className="preview-ratings">
+              {info.google_rating != null && (
+                <span className="ext-g">
+                  <b>Google</b> ★{info.google_rating.toFixed(1)} <small>{fmtCount(info.google_count ?? null)}</small>
+                </span>
+              )}
+              {info.tabelog_rating != null && (
+                <span className="ext-t">
+                  <b>食べログ</b> {info.tabelog_rating.toFixed(2)} <small>{fmtCount(info.tabelog_count ?? null)}</small>
+                </span>
+              )}
+            </div>
+          )}
+          {info?.warnings.map((w) => (
+            <p key={w} className="warn">
+              {w}
+            </p>
+          ))}
+          <label className="field">
+            <span>店名</span>
+            <input value={form.name} placeholder="一蘭 渋谷店" onChange={(e) => setForm({ ...form, name: e.target.value })} />
+          </label>
+          <div className="row2">
+            <label className="field">
+              <span>类型</span>
+              <input list="genre-list" value={form.genre} placeholder="ラーメン" onChange={(e) => setForm({ ...form, genre: e.target.value })} />
+              <datalist id="genre-list">
+                {GENRE_NAMES.map((g) => (
+                  <option key={g} value={g} />
+                ))}
+              </datalist>
+            </label>
+            <label className="field">
+              <span>市区町村</span>
+              <input value={form.area} placeholder="留空自动识别" onChange={(e) => setForm({ ...form, area: e.target.value })} />
+            </label>
+          </div>
+          <div className="loc">
+            {coords ? (
+              <span className="muted small">
+                📍 {coords.lat.toFixed(5)}, {coords.lng.toFixed(5)}
+              </span>
+            ) : (
+              <span className="warn small">还没有位置</span>
+            )}
+            <button className="btn sm" onClick={pick}>
+              {coords ? "调整位置" : "在地图上选点"}
+            </button>
+          </div>
+          {mode !== "link" && (
+            <label className="field">
+              <span>食べログ 链接（可选）</span>
+              <input value={tabelog} placeholder="https://tabelog.com/…" onChange={(e) => setTabelog(e.target.value)} />
+            </label>
+          )}
+          <button className="btn primary block lg" disabled={!canSubmit} onClick={submit}>
+            {busy ? "添加中…" : "添加到地图"}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function GoogleSearch({ center, onPick, selected }: { center(): { lat: number; lng: number }; onPick(c: Candidate): void; selected: string | null }) {
+  const [q, setQ] = useState("");
+  const [results, setResults] = useState<Candidate[]>([]);
+  const [loading, setLoading] = useState(false);
+  useEffect(() => {
+    if (q.trim().length < 2) {
+      setResults([]);
+      return;
+    }
+    let live = true;
+    setLoading(true);
+    const t = setTimeout(async () => {
+      try {
+        const r = await api.search(q, center());
+        if (live) setResults(r.results);
+      } finally {
+        if (live) setLoading(false);
+      }
+    }, 400);
+    return () => {
+      live = false;
+      clearTimeout(t);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [q]);
+  return (
+    <div className="stack">
+      <input className="search-input" autoFocus placeholder="店名 + 地区，例如「すしざんまい 築地」" value={q} onChange={(e) => setQ(e.target.value)} />
+      {loading && <div className="resolving">搜索中…</div>}
+      <ul className="candidates">
+        {results.map((c) => (
+          <li key={c.google_place_id}>
+            <button className={selected === c.google_place_id ? "on" : ""} onClick={() => onPick(c)}>
+              <div className="name">{c.name}</div>
+              <div className="muted small">
+                {c.google_rating != null && <span className="ext-g">★{c.google_rating.toFixed(1)} </span>}
+                {[c.genre, c.address].filter(Boolean).join(" · ")}
+              </div>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}

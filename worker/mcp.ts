@@ -1,0 +1,484 @@
+import type { Context } from "hono";
+import type { AppEnv, Env, User } from "./env";
+import { googleSearch, resolveLinks } from "./links";
+import {
+  MAX_REVIEW_PHOTOS,
+  TICKET_TTL,
+  canEditPlace,
+  createPlace,
+  createReview,
+  createUploadTicket,
+  decodeBase64,
+  deleteReview,
+  getPlace,
+  listPlaces,
+  storePhoto,
+  storePhotoFromUrl,
+  updatePlace,
+  updateReview,
+  type PlaceSummary,
+} from "./service";
+import { burst, meter, usageToday, type Cost } from "./limits";
+import { HttpError, VERDICT_LABEL, parseVerdict, type Verdict } from "./util";
+import { regionOf } from "../shared/jp";
+
+/*
+ * A small, stateless MCP server (Streamable HTTP transport, JSON responses).
+ * Authenticate with a personal access token: `Authorization: Bearer gohan_…`.
+ */
+
+const SUPPORTED_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+const VERDICT_ENUM = ["必吃", "可吃", "果腹", "拉完了"];
+
+const TOOLS = [
+  {
+    name: "search_places",
+    description: "Search the shared list of restaurants friends have eaten at. Empty query lists the most recent ones.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "Matches name, prefecture (東京都), municipality (新宿区), genre or address" },
+        verdict: { type: "string", enum: VERDICT_ENUM, description: "Only places whose overall verdict is this" },
+        limit: { type: "integer", minimum: 1, maximum: 100, default: 20 },
+      },
+    },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: "get_place",
+    description: "Get one restaurant with Google / Tabelog ratings and every friend's review.",
+    inputSchema: { type: "object", properties: { place_id: { type: "string" } }, required: ["place_id"] },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: "lookup_link",
+    description:
+      "Preview what a Google Maps or Tabelog link resolves to (name, address, coordinates, ratings) without saving. Also tells whether it is already on the list.",
+    inputSchema: { type: "object", properties: { url: { type: "string" } }, required: ["url"] },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: "search_google_places",
+    description: "Find a restaurant on Google Maps by name/keywords (needs the server's Google API key). Pass the returned google_place_id to add_place.",
+    inputSchema: {
+      type: "object",
+      properties: { query: { type: "string", description: "e.g. '一蘭 渋谷' or 'ramen near Shinjuku station'" } },
+      required: ["query"],
+    },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: "add_place",
+    description:
+      "Add a restaurant. Prefer giving google_maps_url and/or tabelog_url: name, location and public ratings are filled in automatically. Without links, name + lat + lng are required. Returns the existing place if it's already on the list.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        google_maps_url: { type: "string" },
+        google_place_id: { type: "string", description: "From search_google_places, as an alternative to google_maps_url" },
+        tabelog_url: { type: "string" },
+        name: { type: "string" },
+        lat: { type: "number" },
+        lng: { type: "number" },
+        address: { type: "string" },
+        prefecture: { type: "string", description: "e.g. 東京都 — detected automatically if omitted" },
+        area: { type: "string", description: "Municipality, e.g. 渋谷区, 京都市 — detected automatically if omitted" },
+        genre: { type: "string", description: "Tabelog-style genre, e.g. ラーメン, 焼肉, 寿司" },
+      },
+    },
+  },
+  {
+    name: "update_place",
+    description:
+      "Fix details of a place or attach a Google Maps / Tabelog link to it (ratings refresh automatically). Only the person who added the place (see can_edit in get_place) and admins can do this.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        place_id: { type: "string" },
+        name: { type: "string" },
+        google_maps_url: { type: "string" },
+        tabelog_url: { type: "string" },
+        address: { type: "string" },
+        prefecture: { type: "string" },
+        area: { type: "string" },
+        genre: { type: "string" },
+        lat: { type: "number" },
+        lng: { type: "number" },
+      },
+      required: ["place_id"],
+    },
+  },
+  {
+    name: "upload_photos",
+    description:
+      "Get a one-time upload link for photos (valid 30 minutes). Upload local image files with curl, then pass the returned photo_ids to add_review / update_review:\n" +
+      "  curl -F file=@a.jpg -F file=@b.jpg '<upload_url>'\n" +
+      "The response is JSON with photo_ids. JPEG/PNG/WebP/AVIF/HEIC up to 12 MB each; please downscale big photos to about 2000 px first if you can (e.g. `sips -Z 2000` or `magick -resize 2000x2000>`), storage is limited.",
+    inputSchema: {
+      type: "object",
+      properties: { count: { type: "integer", minimum: 1, maximum: MAX_REVIEW_PHOTOS, description: "How many files you will upload" } },
+      required: ["count"],
+    },
+  },
+  {
+    name: "add_review",
+    description:
+      "Post to a place. Everything is optional except it can't be empty: you can post only photos now and add the verdict / comment later with update_review. " +
+      "verdict is one of 必吃 (must eat), 可吃 (fine), 果腹 (just fills you up), 拉完了 (terrible) — only set it when the user said what they thought. " +
+      "Photos: photo_ids from upload_photos (best), or public image URLs, or small base64 images (max 2, under 1.5 MB each).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        place_id: { type: "string" },
+        verdict: { type: "string", enum: VERDICT_ENUM },
+        comment: { type: "string" },
+        photo_ids: { type: "array", items: { type: "string" }, maxItems: MAX_REVIEW_PHOTOS },
+        photo_urls: { type: "array", items: { type: "string" }, maxItems: 6 },
+        photos: {
+          type: "array",
+          maxItems: 2,
+          items: {
+            type: "object",
+            properties: {
+              data: { type: "string", description: "base64 encoded image bytes" },
+              mime_type: { type: "string", description: "image/jpeg, image/png, image/webp…" },
+            },
+            required: ["data", "mime_type"],
+          },
+        },
+      },
+      required: ["place_id"],
+    },
+  },
+  {
+    name: "update_review",
+    description:
+      "Edit one of your own posts (see `mine: true` in get_place): set or change the verdict, rewrite the comment, add or remove photos. Omitted fields stay as they are. verdict \"\" clears it.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        review_id: { type: "string" },
+        verdict: { type: "string", enum: [...VERDICT_ENUM, ""] },
+        comment: { type: "string", description: "Replaces the whole comment" },
+        add_photo_ids: { type: "array", items: { type: "string" } },
+        add_photo_urls: { type: "array", items: { type: "string" }, maxItems: 6 },
+        remove_photo_ids: { type: "array", items: { type: "string" } },
+      },
+      required: ["review_id"],
+    },
+  },
+  {
+    name: "delete_review",
+    description: "Delete one of your own posts and its photos.",
+    inputSchema: { type: "object", properties: { review_id: { type: "string" } }, required: ["review_id"] },
+    annotations: { destructiveHint: true },
+  },
+  {
+    name: "whoami",
+    description: "Show which account this token belongs to, and today's usage against the daily limits.",
+    inputSchema: { type: "object", properties: {} },
+    annotations: { readOnlyHint: true },
+  },
+];
+
+function brief(p: PlaceSummary, origin: string) {
+  const counts = Object.entries(p.counts)
+    .filter(([, n]) => n > 0)
+    .map(([k, n]) => `${VERDICT_LABEL[k as Verdict]}×${n}`)
+    .join(" ");
+  return {
+    id: p.id,
+    name: p.name,
+    region: regionOf(p.prefecture)?.name ?? null,
+    prefecture: p.prefecture,
+    area: p.area,
+    genre: p.genre,
+    address: p.address,
+    verdict: p.verdict ? VERDICT_LABEL[p.verdict] : null,
+    friends: counts || "还没有评价",
+    google_rating: p.google_rating,
+    google_count: p.google_count,
+    tabelog_rating: p.tabelog_rating,
+    tabelog_count: p.tabelog_count,
+    url: `${origin}/p/${p.id}`,
+  };
+}
+
+function detail(p: Awaited<ReturnType<typeof getPlace>>, origin: string, me: Me) {
+  return {
+    ...brief(p, origin),
+    lat: p.lat,
+    lng: p.lng,
+    google_url: p.google_url,
+    tabelog_url: p.tabelog_url,
+    added_by: p.creator?.name ?? null,
+    can_edit: canEditPlace(p, me.user, me.admin),
+    reviews: p.reviews.map((r) => ({
+      id: r.id,
+      by: r.user.name,
+      mine: r.user.id === me.user.id,
+      verdict: r.verdict ? VERDICT_LABEL[r.verdict] : null,
+      comment: r.body,
+      date: new Date(r.created_at * 1000).toISOString().slice(0, 10),
+      photos: r.photos.map((ph) => ({ id: ph.id, url: origin + ph.url })),
+    })),
+  };
+}
+
+interface Me {
+  user: User;
+  admin: boolean;
+}
+
+const list = (v: unknown, max: number): unknown[] => (Array.isArray(v) ? v.slice(0, max) : []);
+const hasLinks = (a: any) => !!(a.google_maps_url ?? a.google_url ?? a.google_place_id ?? a.tabelog_url);
+const MAX_B64_CHARS = 2_000_000; // ≈1.5 MB of image
+
+/** What each tool costs against the daily quota (see limits.ts). */
+function toolCost(name: string, a: any): Cost {
+  switch (name) {
+    case "lookup_link":
+    case "search_google_places":
+      return { lookups: 1 };
+    case "add_place":
+    case "update_place":
+      return { writes: 1, lookups: hasLinks(a) ? 1 : 0 };
+    case "add_review":
+      return { writes: 1, photos: list(a.photo_urls, 6).length + list(a.photos, 2).length };
+    case "update_review":
+      return { writes: 1, photos: list(a.add_photo_urls, 6).length };
+    case "delete_review":
+      return { writes: 1 };
+    default:
+      return {};
+  }
+}
+
+async function photosFromArgs(env: Env, user: User, urls: unknown[], b64: unknown[]) {
+  const ids: string[] = [];
+  for (const url of urls) ids.push((await storePhotoFromUrl(env, user, String(url))).id);
+  for (const ph of b64 as any[]) {
+    const data = String(ph?.data ?? "");
+    if (data.length > MAX_B64_CHARS) throw new HttpError(413, "base64 图片太大了，请用 upload_photos 上传");
+    ids.push((await storePhoto(env, user, decodeBase64(data), String(ph?.mime_type ?? ""))).id);
+  }
+  return ids;
+}
+
+async function callTool(env: Env, me: Me, origin: string, name: string, args: any): Promise<unknown> {
+  const user = me.user;
+  if (!TOOLS.some((t) => t.name === name)) throw new RpcError(-32602, `Unknown tool: ${name}`);
+  const cost = toolCost(name, args);
+  if (cost.writes || cost.photos) await burst(env, `u:${user.id}`, "write");
+  await meter(env, user.id, cost);
+
+  switch (name) {
+    case "whoami":
+      return { id: user.id, name: user.name, username: user.username, admin: me.admin, usage_today: await usageToday(env, user.id) };
+    case "search_places": {
+      const verdict = args.verdict ? parseVerdict(args.verdict) ?? undefined : undefined;
+      const places = await listPlaces(env, { q: args.query?.trim() || undefined, verdict });
+      const limit = Math.min(Math.max(Number(args.limit) || 20, 1), 100);
+      return { total: places.length, places: places.slice(0, limit).map((p) => brief(p, origin)) };
+    }
+    case "get_place":
+      return detail(await getPlace(env, String(args.place_id)), origin, me);
+    case "lookup_link": {
+      const url = String(args.url ?? "");
+      const isTabelog = /tabelog\.com/.test(url);
+      const info = await resolveLinks(env, isTabelog ? { tabelog_url: url } : { google_url: url });
+      const existing = await env.DB.prepare(
+        "SELECT id FROM places WHERE (google_place_id IS NOT NULL AND google_place_id = ?1) OR (tabelog_url IS NOT NULL AND tabelog_url = ?2)",
+      )
+        .bind(info.google_place_id ?? null, info.tabelog_url ?? null)
+        .first<{ id: string }>();
+      return { ...info, already_listed_as: existing?.id ?? null };
+    }
+    case "search_google_places": {
+      if (!env.GOOGLE_MAPS_API_KEY) throw new HttpError(400, "Server has no GOOGLE_MAPS_API_KEY configured");
+      return { results: await googleSearch(env, String(args.query ?? ""), undefined, 8) };
+    }
+    case "add_place": {
+      const res = await createPlace(env, user, {
+        name: args.name,
+        lat: args.lat,
+        lng: args.lng,
+        address: args.address,
+        prefecture: args.prefecture,
+        area: args.area,
+        genre: args.genre,
+        google_url: args.google_maps_url ?? args.google_url,
+        google_place_id: args.google_place_id,
+        tabelog_url: args.tabelog_url,
+      });
+      return { created: res.created, warnings: res.warnings, place: detail(res.place, origin, me) };
+    }
+    case "update_place": {
+      const p = await updatePlace(
+        env,
+        user,
+        String(args.place_id),
+        {
+          name: args.name,
+          prefecture: args.prefecture,
+          lat: args.lat,
+          lng: args.lng,
+          address: args.address,
+          area: args.area,
+          genre: args.genre,
+          google_url: args.google_maps_url ?? args.google_url,
+          tabelog_url: args.tabelog_url,
+        },
+        me.admin,
+      );
+      return detail(p, origin, me);
+    }
+    case "upload_photos": {
+      const t = await createUploadTicket(env, user, Number(args.count) || 1);
+      const url = origin + t.path;
+      return {
+        upload_url: url,
+        uploads_allowed: t.remaining,
+        expires_in_minutes: TICKET_TTL / 60,
+        how: `curl -F file=@photo1.jpg -F file=@photo2.jpg '${url}'`,
+        then: "Pass the photo_ids from the response to add_review (photo_ids) or update_review (add_photo_ids).",
+      };
+    }
+    case "add_review": {
+      const uploaded = await photosFromArgs(env, user, list(args.photo_urls, 6), list(args.photos, 2));
+      const ids = [...(Array.isArray(args.photo_ids) ? args.photo_ids : []), ...uploaded];
+      const id = await createReview(env, user, String(args.place_id), {
+        verdict: args.verdict,
+        body: args.comment ?? args.body,
+        photo_ids: ids,
+      });
+      return { review_id: id, place: detail(await getPlace(env, String(args.place_id)), origin, me) };
+    }
+    case "update_review": {
+      const uploaded = await photosFromArgs(env, user, list(args.add_photo_urls, 6), []);
+      const placeId = await updateReview(env, user, String(args.review_id), {
+        verdict: args.verdict,
+        body: args.comment ?? args.body,
+        add_photo_ids: [...(Array.isArray(args.add_photo_ids) ? args.add_photo_ids : []), ...uploaded],
+        remove_photo_ids: args.remove_photo_ids,
+      });
+      return { review_id: args.review_id, place: detail(await getPlace(env, placeId), origin, me) };
+    }
+    case "delete_review":
+      await deleteReview(env, user, String(args.review_id));
+      return { deleted: args.review_id };
+    default:
+      throw new RpcError(-32602, `Unknown tool: ${name}`);
+  }
+}
+
+class RpcError extends Error {
+  constructor(public code: number, message: string) {
+    super(message);
+  }
+}
+
+async function handleMessage(c: Context<AppEnv>, msg: any) {
+  const me: Me = { user: c.get("user")!, admin: !!c.get("access")?.admin };
+  const origin = new URL(c.req.url).origin;
+  const { id, method, params } = msg ?? {};
+  if (id === undefined || id === null) return null; // notification
+  try {
+    let result: unknown;
+    switch (method) {
+      case "initialize": {
+        const requested = params?.protocolVersion;
+        result = {
+          protocolVersion: SUPPORTED_VERSIONS.includes(requested) ? requested : SUPPORTED_VERSIONS[1],
+          capabilities: { tools: { listChanged: false } },
+          serverInfo: { name: "gohan", title: "Go飯", version: "0.3.0" },
+          instructions:
+            "Go飯 (Gohan) is a friends-only restaurant map for Japan. Verdicts are 必吃 (must eat) > 可吃 (fine) > 果腹 (fills you up) > 拉完了 (terrible). " +
+            "To log a meal: search_places first to avoid duplicates, add_place with a Google Maps or Tabelog link, then add_review. " +
+            "Posts can start as just photos (upload_photos → add_review with photo_ids) and get a verdict / comment later via update_review. " +
+            "Calls are rate limited (free hosting): avoid polling, and call whoami to see today's usage.",
+        };
+        break;
+      }
+      case "ping":
+        result = {};
+        break;
+      case "tools/list":
+        result = { tools: TOOLS };
+        break;
+      case "tools/call": {
+        try {
+          const data = await callTool(c.env, me, origin, params?.name, params?.arguments ?? {});
+          result = {
+            content: [{ type: "text", text: JSON.stringify(data, null, 2) }],
+            structuredContent: data && typeof data === "object" && !Array.isArray(data) ? data : { result: data },
+          };
+        } catch (e) {
+          if (e instanceof RpcError) throw e;
+          const message = e instanceof Error ? e.message : String(e);
+          result = { content: [{ type: "text", text: `Error: ${message}` }], isError: true };
+        }
+        break;
+      }
+      case "resources/list":
+        result = { resources: [] };
+        break;
+      case "prompts/list":
+        result = { prompts: [] };
+        break;
+      default:
+        throw new RpcError(-32601, `Method not found: ${method}`);
+    }
+    return { jsonrpc: "2.0", id, result };
+  } catch (e) {
+    const code = e instanceof RpcError ? e.code : -32603;
+    return { jsonrpc: "2.0", id, error: { code, message: e instanceof Error ? e.message : String(e) } };
+  }
+}
+
+export async function mcpHandler(c: Context<AppEnv>) {
+  if (c.req.method === "GET") return c.text("This MCP server does not offer an SSE stream.", 405, { allow: "POST" });
+  if (c.req.method === "DELETE") return c.body(null, 405);
+  if (c.get("user") && c.get("access")?.status !== "ok") {
+    return c.json(
+      {
+        jsonrpc: "2.0",
+        id: null,
+        error: {
+          code: -32003,
+          message:
+            c.get("access")?.status === "rejected"
+              ? "Your Go飯 access request was rejected"
+              : "Your Go飯 account is waiting for approval by a group admin",
+        },
+      },
+      403,
+    );
+  }
+  if (!c.get("user")) {
+    return c.json({ jsonrpc: "2.0", id: null, error: { code: -32001, message: "Missing or invalid token. Create one in Go飯 › 设置 › MCP" } }, 401, {
+      "WWW-Authenticate": 'Bearer realm="gohan"',
+    });
+  }
+  if (Number(c.req.header("content-length") ?? 0) > 6 * 1024 * 1024) {
+    return c.json({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Request too large: upload photos with upload_photos" } }, 413);
+  }
+  try {
+    await burst(c.env, `u:${c.get("user")!.id}`);
+  } catch (e) {
+    return c.json({ jsonrpc: "2.0", id: null, error: { code: -32029, message: (e as Error).message } }, 429, { "retry-after": "60" });
+  }
+  let body: any;
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }, 400);
+  }
+  if (Array.isArray(body)) {
+    if (body.length > 10) return c.json({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "At most 10 messages per batch" } }, 400);
+    const out = (await Promise.all(body.map((m) => handleMessage(c, m)))).filter(Boolean);
+    return out.length ? c.json(out) : c.body(null, 202);
+  }
+  const res = await handleMessage(c, body);
+  return res ? c.json(res) : c.body(null, 202);
+}

@@ -1,0 +1,34 @@
+{
+  "name": "gohan",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "A tiny, friends-only Tabelog: share the places you ate at in Japan.",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "db:migrate:local": "wrangler d1 migrations apply gohan --local",
+    "db:migrate:remote": "wrangler d1 migrations apply gohan --remote",
+    "deploy": "vite build && wrangler deploy",
+    "cf-typegen": "wrangler types worker/env.d.ts --env-interface Env"
+  },
+  "dependencies": {
+    "hono": "^4.13.23",
+    "jose": "^6.3.0",
+    "maplibre-gl": "^6.21.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "^1.72.1",
+    "@cloudflare/workers-types": "^5.20261203.1",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1",
+    "wrangler": "^4.171.0"
+  }
+}

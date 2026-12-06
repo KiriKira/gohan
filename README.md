@@ -1,0 +1,208 @@
+# Go飯 · 食べた？🍚
+
+一个小圈子版的 Tabelog / 大众点评：朋友们把在日本吃过的店记到同一张地图上。
+
+- **打开就是地图**：店铺按大家的评价着色（🔥必吃 / 👌可吃 / 🍙果腹 / 💩拉完了）
+- **搜索 + 筛选**：输入店名 / 地区 / 类型（简体中文也能搜，例如「关西」「拉面」「东京」）；或用 📍地区 逐级下钻（関東 → 東京都 → 渋谷区，每层都能停下），每次选择后地图平滑缩放到筛选结果；🍽️类型 按食べログ 的分类（ラーメン → つけ麺…）
+- **🎲 随便**：搜索框最右边的骰子，在当前筛选结果里按评价加权随机挑一家（必吃概率最高，拉完了不会被抽到）
+- **加店**：贴 Google Maps / 食べログ 链接自动识别店名、位置，并抓取 **Google 评分** 和 **食べログ 评分**（每天自动刷新）；也可以用 Google 搜索或在地图上手动选点
+- **点评**：不打星，只有四档；可带多张图（浏览器端压缩成 WebP 并去除 EXIF/GPS 后上传）。评价、文字、照片都可以先空着（至少要有一样），之后随时回来补评价、改文字、增删照片
+- **店铺信息**：只有添加这家店的人和管理员能修改；管理员可以删除任何店
+- **登录**：Telegram 官方 OpenID Connect（Authorization Code + PKCE）
+- **准入**：朋友群里的人登录即通过；群外的人自动生成申请，bot 发到群里，群管理员点「✅ 通过 / ❌ 拒绝」即可（网页设置里也能审批）；白名单可以额外手动放行
+- **MCP**：每个人可以在「设置」里生成令牌，让 Claude 等 AI 助手帮你搜店 / 加店 / 传图 / 写点评；按 Cloudflare 免费额度做了限流
+- **Serverless**：一个 Cloudflare Worker（静态资源 + API + MCP + Cron），数据在 D1，图片在 R2
+
+## 技术栈
+
+| 部分 | 选型 |
+| --- | --- |
+| 前端 | React 19 + Vite，MapLibre GL + [OpenFreeMap](https://openfreemap.org) 矢量瓦片（免费、无需 key） |
+| 后端 | Cloudflare Workers（Static Assets）+ Hono |
+| 数据 | D1（SQLite），R2（照片） |
+| 登录 | Telegram Login（OIDC），`jose` 校验 id_token |
+| 外部评分 | Google Places API (New)，食べログ 页面解析（JSON-LD） |
+
+## 部署
+
+需要 Node 20+ 和一个 Cloudflare 账号（免费套餐即可：Workers、D1、R2 都在免费额度内）。
+
+**清单**（下面逐条展开）：
+
+| 步骤 | 做什么 | 必需？ |
+| --- | --- | --- |
+| 1 | 创建 D1 数据库、R2 桶，把 `database_id` 填进 `wrangler.jsonc`，跑迁移 | ✅ |
+| 2 | BotFather 开 Web Login，设置 `TELEGRAM_CLIENT_SECRET` / `TELEGRAM_BOT_TOKEN` | ✅ |
+| 2 | 拿到群 chat id 填 `TELEGRAM_GROUP_ID`（或用白名单 `ALLOWED_TELEGRAM_IDS`） | 建议 |
+| 3 | 设置 `GOOGLE_MAPS_API_KEY` | 可选 |
+| 4 | `npm run deploy`，绑定自定义域名 | ✅ |
+
+```bash
+npm install
+npx wrangler login
+```
+
+1. **创建 D1 和 R2**
+
+   ```bash
+   npx wrangler d1 create gohan          # 把输出的 database_id 填进 wrangler.jsonc
+   npx wrangler r2 bucket create gohan-photos
+   npm run db:migrate:remote
+   ```
+
+   以后更新代码时也要先跑一次 `npm run db:migrate:remote`（例如 `0004_prefecture.sql` 给店铺加了都道府県字段，`0005_reviews_quota.sql` 让评价变成可选并加了用量表）。
+
+2. **Telegram 登录 + 群组准入**
+   - 在 [@BotFather](https://t.me/BotFather) 用 `/newbot` 建一个 bot（已有的也行）。
+   - 打开 bot 的 **Bot Settings → Web Login**，把站点域名和回调地址 `https://<你的域名>/auth/callback` 加进去，拿到 **Client Secret**。
+   - 设置两个 secret：
+
+     ```bash
+     npx wrangler secret put TELEGRAM_CLIENT_SECRET   # Web Login 的 Client Secret
+     npx wrangler secret put TELEGRAM_BOT_TOKEN       # bot token，用来查群成员、发审批消息
+     ```
+
+     （`TELEGRAM_CLIENT_ID` 可以留空，会自动取 bot token 冒号前的数字。）
+   - 部署后**先自己登录一次**（这会把 bot 的 webhook 指向你的站点），然后把 bot 拉进朋友群。bot 进群时会自动发出本群的 chat id；之后也可以在群里发 `/chatid` 获取。
+   - 把 chat id 填到 `wrangler.jsonc` 的 `TELEGRAM_GROUP_ID`，重新 `npm run deploy`。
+
+   准入规则（按顺序）：
+
+   | 情况 | 结果 |
+   | --- | --- |
+   | 在 `ALLOWED_TELEGRAM_IDS` 白名单里 | 直接通过（额外的手动放行） |
+   | 是群成员 | 直接通过；每 6 小时复查一次，退群后失去权限 |
+   | 被管理员审批通过过 | 通过（即使不在群里） |
+   | 都不是 | 生成申请，bot 把带「通过 / 拒绝」按钮的消息发到群里 |
+
+   - 只有**群管理员**（以及 `ADMIN_TELEGRAM_IDS` 里的人）能点审批按钮，网页「设置 → 成员审批」里也能操作、撤销。
+   - 申请人等待期间可以浏览地图，也可以补一段自我介绍（会更新到群里那条消息上）；申请人进群后几分钟内会自动通过。
+   - 不想把申请发到群里，可以用 `TELEGRAM_NOTIFY_CHAT_ID` 指定别的聊天（比如管理员小群）。
+   - 如果 `TELEGRAM_GROUP_ID` 和白名单都没配，网站对所有 Telegram 用户开放。
+   - bot 只需要在群里，查成员一般不需要管理员权限；如果查询失败，把 bot 设为管理员再试。
+
+   **浏览权限开关**：管理员在「设置 → 站点设置」里切换：
+
+   - 🔒 **仅成员**（默认）：只有能通过上面准入规则的人才能看店铺、点评和照片。未登录的请求在 Worker 里直接返回 401，不查数据库、不读 R2。
+   - 🌏 **所有人**：任何人都能浏览，加店和点评仍需准入。
+
+   `wrangler.jsonc` 里的 `VIEW_MODE` 只是默认值，在网页里改过之后以网页为准。切换后其他边缘节点最多 30 秒内生效。
+
+3. **Google 评分（推荐）**
+   - 在 Google Cloud 启用 **Places API (New)**，建一个只允许 Places API 的 key。
+   - `npx wrangler secret put GOOGLE_MAPS_API_KEY`
+   - 没有 key 也能用：仍会从链接里解析店名和坐标，只是没有 Google 评分和搜索。
+
+4. **上线**
+
+   ```bash
+   npm run deploy
+   ```
+
+   - 默认会部署到 `https://gohan.<你的子域>.workers.dev`。想用自己的域名，在 Cloudflare 后台 Workers → gohan → Settings → Domains & Routes 添加 Custom Domain。
+   - BotFather 里登记的域名和回调地址要和实际访问的域名一致（换域名后记得改）。
+   - 部署后自己登录一次，确认右上角头像能进「设置」。`ADMIN_TELEGRAM_IDS` 里填你自己的 Telegram 数字 id，才能看到站点设置和成员审批。
+   - Cron（`wrangler.jsonc` 里的 `17 * * * *`，每小时一次）每次小批量刷新评分、补全店铺地区、清理 3 天没用上的上传图片，无需额外配置。
+   - `wrangler.jsonc` 里的 `ratelimits` 用了 `namespace_id` 4301 / 4302，它们只需要在你的 Cloudflare 账号里不重复；如果和你别的 Worker 冲突，改成别的整数即可。
+
+5. **以后更新**
+
+   ```bash
+   git pull
+   npm install
+   npm run db:migrate:remote   # 有新迁移时才会执行，多跑无害
+   npm run deploy
+   ```
+
+### 配置项一览
+
+`wrangler.jsonc` 的 `vars`（明文，改完重新 deploy）：
+
+| 变量 | 说明 |
+| --- | --- |
+| `TELEGRAM_CLIENT_ID` | Web Login 的 client id，留空则取 bot token 冒号前的数字 |
+| `TELEGRAM_GROUP_ID` | 朋友群的 chat id（形如 `-100…`），群成员自动通过 |
+| `TELEGRAM_NOTIFY_CHAT_ID` | 审批消息发到哪里，留空则发到上面的群 |
+| `ALLOWED_TELEGRAM_IDS` | 白名单，逗号分隔的 Telegram 数字 id |
+| `ADMIN_TELEGRAM_IDS` | 网站管理员，逗号分隔 |
+| `VIEW_MODE` | `members`（仅成员可看）或 `public`，网页里改过后以网页为准 |
+| `DEV_LOGIN` | 仅本地开发用，线上保持空 |
+| `TOKEN_DAILY_QUOTA` | 每人每天令牌额度 `调用,写入,照片,外部查询`，留空 = `600,150,120,60` |
+| `TOKEN_GLOBAL_QUOTA` | 全站每天令牌额度 `调用,外部查询`，留空 = `20000,300` |
+
+Secrets（`npx wrangler secret put <名字>`）：`TELEGRAM_CLIENT_SECRET`、`TELEGRAM_BOT_TOKEN`、`GOOGLE_MAPS_API_KEY`（可选）。
+
+## 本地开发
+
+```bash
+cp .dev.vars.example .dev.vars   # 里面 DEV_LOGIN=1
+npm run db:migrate:local
+npm run dev
+```
+
+本地不配 Telegram 时，访问 `/auth/dev?name=小明&id=1` 直接以假用户登录（会照常走群组/审批检查）（只有 `DEV_LOGIN=1` 时可用，**不要在线上开启**）。
+
+## MCP
+
+登录后在右上角头像 → 设置 → MCP 接入 生成令牌。Claude Code：
+
+```bash
+claude mcp add --transport http gohan https://<你的域名>/mcp --header "Authorization: Bearer gohan_xxx"
+```
+
+| 工具 | 用途 |
+| --- | --- |
+| `search_places` / `get_place` | 搜店、看店铺详情和大家的点评（`mine: true` 是你自己的帖子，`can_edit` 表示你能不能改这家店） |
+| `lookup_link` / `search_google_places` | 预览 Google / 食べログ 链接，或在 Google 上搜店 |
+| `add_place` / `update_place` | 加店；修改店铺信息（只限添加者和管理员） |
+| `upload_photos` | 拿一个 30 分钟有效的一次性上传链接，agent 用 `curl -F file=@a.jpg <链接>` 直接传本地图片，返回 `photo_ids` |
+| `add_review` | 发帖：评价、文字、照片都可选（至少一样），所以可以先只放图 |
+| `update_review` / `delete_review` | 之后补评价、改文字、加图删图；删除自己的帖子 |
+| `whoami` | 当前账号和今天的用量 |
+
+典型流程：「帮我把这家店记上，这几张图先放上去」→ `add_place` → `upload_photos` + `curl` → `add_review`（只带 `photo_ids`）；过几天「给那家拉面补个必吃，写一句汤很浓」→ `get_place` 找到 `mine` 的帖子 → `update_review`。
+
+### 限流（按 Cloudflare 免费额度设计）
+
+只限制**令牌**请求（MCP 和用令牌调用的 REST 脚本），朋友们在网页上的操作不计。
+
+| 免费额度 | 对应的设计 |
+| --- | --- |
+| Workers 每天 10 万次请求 | 全站令牌请求每天最多 2 万次，给网页留出 8 成；每人每天 600 次调用 |
+| 每次请求 10 ms CPU、50 个外部子请求 | 图片走一次性上传链接直接 `curl`，不在 JSON 里传大段 base64（base64 最多 2 张、每张约 1.5 MB）；每次最多 6 个图片 URL；MCP 请求体上限 6 MB、批量最多 10 条；Cron 每小时只刷新 4 家 |
+| D1 每天 500 万行读 / 10 万行写 | 店铺列表按数据版本缓存在 Worker 内存里，重复搜索只读 1 行；每次计量只写 1 行；令牌的“上次使用时间”最多 10 分钟写一次；每人每天最多 150 次写入 |
+| R2 每月 100 万次写、10 GB 存储 | 每人每天最多 120 张照片；3 天没用上的上传自动清理；建议 agent 先把图缩到 2000 px 左右 |
+| Google Places API 自己的计费 | 会查 Google / 食べログ 的调用每人每天 60 次、全站 300 次；建议再在 Google Cloud 控制台给 key 设每日配额 |
+
+另有每分钟的突发限制（Cloudflare Rate Limiting 绑定，按机房计数，所以只是近似值）：每人每分钟 60 次请求、15 次写入，带 `Authorization` 头的请求每个 IP 每分钟 60 次（有人拿瞎编的令牌狂刷时，超出部分在查库之前就被挡掉）。如果部署时 Cloudflare 提示不支持 `ratelimits`，删掉 `wrangler.jsonc` 里这一段即可，每日额度照常生效。
+
+超限时返回 429 和中文提示，额度在 UTC 0 点（日本时间 09:00）重置。用量可以在「设置 → MCP 接入」或 `whoami` 里看到；额度可以用上面的 `TOKEN_DAILY_QUOTA` / `TOKEN_GLOBAL_QUOTA` 调整。
+
+REST API 也接受同样的 `Authorization: Bearer` 令牌，方便写脚本。
+
+## 目录
+
+```
+worker/        Cloudflare Worker
+  index.ts     路由 + cron
+  auth.ts      Telegram OIDC、会话、令牌
+  access.ts    准入：群成员 / 白名单 / 审批
+  telegram.ts  Bot API（查群成员、发审批消息、webhook）
+  webhook.ts   Telegram webhook：审批按钮、/chatid
+  settings.ts  站点设置（浏览权限开关）
+  links.ts     Google / 食べログ 链接解析与评分
+  geocode.ts   Nominatim 反向地理编码（坐标 → 都道府県 / 市区町村）
+  service.ts   店铺 / 点评 / 照片业务逻辑（REST 与 MCP 共用）
+  mcp.ts       MCP（Streamable HTTP，无状态）
+  limits.ts    令牌请求的限流与每日额度
+shared/jp.ts   地区 / 都道府県 数据与地址解析（前后端共用）
+src/           前端（genres.ts 为食べログ 类型表）
+migrations/    D1 schema
+```
+
+## 已知限制
+
+- 「仅成员」能让被刷时每个请求都很便宜（不碰 D1/R2），但请求仍会计入 Worker 调用次数。想在 Worker 之前就挡住，请绑定自定义域名并在 Cloudflare 后台加一条 **WAF 速率限制规则**（例如对 `/api/*` 每 IP 每分钟 60 次）。前端静态文件不经过 Worker，不计次数。
+- 食べログ 没有公开 API，评分靠解析店铺页面；如果被限流或页面改版，会保留上一次的评分并在第二天重试。
+- 评分刷新是每小时一次 Cron，每次刷新最旧的 4 家（6 天以内刷新过的跳过），一天最多覆盖约 96 家。
+- 店铺的都道府県 / 市区町村 优先从 Google、食べログ 或地址里解析，都没有时才用 OpenStreetMap Nominatim 按坐标反查（每秒最多 1 次）。旧数据会在 Cron 和首页加载时逐步自动补全。
