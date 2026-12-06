@@ -32,7 +32,7 @@
 | 步骤 | 做什么 | 必需？ |
 | --- | --- | --- |
 | 1 | 创建 D1 数据库、R2 桶，把 `database_id` 填进 `wrangler.jsonc`，跑迁移 | ✅ |
-| 2 | BotFather 开 Web Login，设置 `TELEGRAM_CLIENT_SECRET` / `TELEGRAM_BOT_TOKEN` | ✅ |
+| 2 | BotFather 里打开 Login Widget 的 OIDC 模式，设置 `TELEGRAM_CLIENT_SECRET` / `TELEGRAM_BOT_TOKEN` | ✅ |
 | 2 | 拿到群 chat id 填 `TELEGRAM_GROUP_ID`（或用白名单 `ALLOWED_TELEGRAM_IDS`） | 建议 |
 | 3 | 设置 `GOOGLE_MAPS_API_KEY` | 可选 |
 | 4 | `npm run deploy`，绑定自定义域名 | ✅ |
@@ -54,11 +54,12 @@ npx wrangler login
 
 2. **Telegram 登录 + 群组准入**
    - 在 [@BotFather](https://t.me/BotFather) 用 `/newbot` 建一个 bot（已有的也行）。
-   - 打开 bot 的 **Bot Settings → Web Login**，把站点域名和回调地址 `https://<你的域名>/auth/callback` 加进去，拿到 **Client Secret**。
+   - 打开 [@BotFather](https://t.me/BotFather) 的 mini app，选中这个 bot → **Login Widget** → **Switch to OpenID Connect Login**，在 **Redirect URIs** 里加 `https://<你的域名>/auth/callback`（必须精确匹配，**不带尾斜杠**）。同一页会显示 **Client ID** 和 **Client Secret**。
+   - 站点用的是 OIDC（Authorization Code + PKCE），不要停留在旧的 Login Widget 模式：旧模式只填一个域名，也拿不到 Client Secret。
    - 设置两个 secret：
 
      ```bash
-     npx wrangler secret put TELEGRAM_CLIENT_SECRET   # Web Login 的 Client Secret
+     npx wrangler secret put TELEGRAM_CLIENT_SECRET   # 上面 OIDC 页面给的 Client Secret
      npx wrangler secret put TELEGRAM_BOT_TOKEN       # bot token，用来查群成员、发审批消息
      ```
 
@@ -99,7 +100,8 @@ npx wrangler login
    npm run deploy
    ```
 
-   - 默认会部署到 `https://gohan.<你的子域>.workers.dev`。想用自己的域名，在 Cloudflare 后台 Workers → gohan → Settings → Domains & Routes 添加 Custom Domain。
+   - `wrangler.jsonc` 顶层的 `routes` 已经用 `custom_domain: true` 绑了 `gohan.openkiri.zip`：每次 deploy 都会自动建好 DNS 记录和证书，不用手动加。换域名就改这一条，也可以到 Workers → gohan → Settings → Domains & Routes 手动添加。
+   - 没配 `routes` 时会部署到 `https://gohan.<你的子域>.workers.dev`；只用自定义域名的话记得加 `"workers_dev": false`，否则那个地址仍然能访问、并且绕过 zone 上的 WAF 规则。
    - BotFather 里登记的域名和回调地址要和实际访问的域名一致（换域名后记得改）。
    - 部署后自己登录一次，确认右上角头像能进「设置」。`ADMIN_TELEGRAM_IDS` 里填你自己的 Telegram 数字 id，才能看到站点设置和成员审批。
    - Cron（`wrangler.jsonc` 里的 `17 * * * *`，每小时一次）每次小批量刷新评分、补全店铺地区、清理 3 天没用上的上传图片，无需额外配置。
@@ -120,7 +122,7 @@ npx wrangler login
 
 | 变量 | 说明 |
 | --- | --- |
-| `TELEGRAM_CLIENT_ID` | Web Login 的 client id，留空则取 bot token 冒号前的数字 |
+| `TELEGRAM_CLIENT_ID` | OIDC 的 client id，留空则取 bot token 冒号前的数字 |
 | `TELEGRAM_GROUP_ID` | 朋友群的 chat id（形如 `-100…`），群成员自动通过 |
 | `TELEGRAM_NOTIFY_CHAT_ID` | 审批消息发到哪里，留空则发到上面的群 |
 | `ALLOWED_TELEGRAM_IDS` | 白名单，逗号分隔的 Telegram 数字 id |

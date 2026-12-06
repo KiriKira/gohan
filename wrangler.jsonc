@@ -4,6 +4,8 @@
   "main": "worker/index.ts",
   "compatibility_date": "2026-11-01",
   "compatibility_flags": ["nodejs_compat"],
+  // Custom domain: Workers Builds creates the DNS record and the certificate on deploy.
+  "routes": [{ "pattern": "gohan.openkiri.zip", "custom_domain": true }],
   "observability": { "enabled": true },
   "assets": {
     "not_found_handling": "single-page-application",
@@ -35,7 +37,7 @@
     // Manual whitelist: comma separated Telegram user ids that are always allowed
     "ALLOWED_TELEGRAM_IDS": "",
     // Extra approvers besides the group's admins
-    "ADMIN_TELEGRAM_IDS": "",
+    "ADMIN_TELEGRAM_IDS": "445203219",
     // Who can browse: "members" = only approved people (default), "public" = everyone.
     // This is just the default; admins can switch it any time in 设置 › 站点设置.
     "VIEW_MODE": "members",
