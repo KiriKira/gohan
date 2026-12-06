@@ -343,12 +343,12 @@ export async function updatePlace(env: Env, user: User, id: string, input: Place
   return getPlace(env, id);
 }
 
-export async function refreshPlace(env: Env, id: string, opts: { strict?: boolean } = {}) {
+export async function refreshPlace(env: Env, id: string, opts: { strict?: boolean; cron?: boolean } = {}) {
   const p = await env.DB.prepare("SELECT id, google_place_id, tabelog_url FROM places WHERE id = ?1")
     .bind(id)
     .first<{ id: string; google_place_id: string | null; tabelog_url: string | null }>();
   if (!p) throw new HttpError(404, "店铺不存在");
-  const r = await freshRatings(env, p);
+  const r = await freshRatings(env, p, { cron: opts.cron });
   const cols = Object.keys(r);
   if (!cols.length && opts.strict) throw new HttpError(502, "评分抓取失败，稍后再试");
   await env.DB.prepare(
@@ -370,7 +370,7 @@ export async function refreshStaleRatings(env: Env, batch = 4) {
     .all<{ id: string }>();
   for (const { id } of results) {
     try {
-      await refreshPlace(env, id);
+      await refreshPlace(env, id, { cron: true });
     } catch (e) {
       console.warn("refresh failed", id, e);
     }
