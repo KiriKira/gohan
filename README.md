@@ -24,7 +24,17 @@
 
 ## 部署
 
-需要 Node 20+ 和一个 Cloudflare 账号。
+需要 Node 20+ 和一个 Cloudflare 账号（免费套餐即可：Workers、D1、R2 都在免费额度内）。
+
+**清单**（下面逐条展开）：
+
+| 步骤 | 做什么 | 必需？ |
+| --- | --- | --- |
+| 1 | 创建 D1 数据库、R2 桶，把 `database_id` 填进 `wrangler.jsonc`，跑迁移 | ✅ |
+| 2 | BotFather 开 Web Login，设置 `TELEGRAM_CLIENT_SECRET` / `TELEGRAM_BOT_TOKEN` | ✅ |
+| 2 | 拿到群 chat id 填 `TELEGRAM_GROUP_ID`（或用白名单 `ALLOWED_TELEGRAM_IDS`） | 建议 |
+| 3 | 设置 `GOOGLE_MAPS_API_KEY` | 可选 |
+| 4 | `npm run deploy`，绑定自定义域名 | ✅ |
 
 ```bash
 npm install
@@ -88,7 +98,35 @@ npx wrangler login
    npm run deploy
    ```
 
-   如果绑定自定义域名，记得 BotFather 里的回调地址要和实际访问的域名一致。
+   - 默认会部署到 `https://gohan.<你的子域>.workers.dev`。想用自己的域名，在 Cloudflare 后台 Workers → gohan → Settings → Domains & Routes 添加 Custom Domain。
+   - BotFather 里登记的域名和回调地址要和实际访问的域名一致（换域名后记得改）。
+   - 部署后自己登录一次，确认右上角头像能进「设置」。`ADMIN_TELEGRAM_IDS` 里填你自己的 Telegram 数字 id，才能看到站点设置和成员审批。
+   - Cron（`wrangler.jsonc` 里的 `17 19 * * *`，即日本时间每天 04:17）会自动刷新评分、补全店铺地区，无需额外配置。
+
+5. **以后更新**
+
+   ```bash
+   git pull
+   npm install
+   npm run db:migrate:remote   # 有新迁移时才会执行，多跑无害
+   npm run deploy
+   ```
+
+### 配置项一览
+
+`wrangler.jsonc` 的 `vars`（明文，改完重新 deploy）：
+
+| 变量 | 说明 |
+| --- | --- |
+| `TELEGRAM_CLIENT_ID` | Web Login 的 client id，留空则取 bot token 冒号前的数字 |
+| `TELEGRAM_GROUP_ID` | 朋友群的 chat id（形如 `-100…`），群成员自动通过 |
+| `TELEGRAM_NOTIFY_CHAT_ID` | 审批消息发到哪里，留空则发到上面的群 |
+| `ALLOWED_TELEGRAM_IDS` | 白名单，逗号分隔的 Telegram 数字 id |
+| `ADMIN_TELEGRAM_IDS` | 网站管理员，逗号分隔 |
+| `VIEW_MODE` | `members`（仅成员可看）或 `public`，网页里改过后以网页为准 |
+| `DEV_LOGIN` | 仅本地开发用，线上保持空 |
+
+Secrets（`npx wrangler secret put <名字>`）：`TELEGRAM_CLIENT_SECRET`、`TELEGRAM_BOT_TOKEN`、`GOOGLE_MAPS_API_KEY`（可选）。
 
 ## 本地开发
 
