@@ -130,7 +130,12 @@ auth.get("/login", async (c) => {
     nonce,
     code_challenge: challenge,
     code_challenge_method: "S256",
-  }).toString();
+  })
+    .toString()
+    // URLSearchParams encodes the space in `openid profile` as "+"; send %20 instead so the
+    // authorization server cannot read the whole string as one scope and drop the `profile` part
+    // (which is where the numeric user id claim comes from).
+    .replace(/\+/g, "%20");
   return c.redirect(url.toString());
 });
 
@@ -190,8 +195,21 @@ auth.get("/callback", async (c) => {
   }
   if (claims.nonce !== undefined && claims.nonce !== flow.nonce) return errorPage("nonce 校验失败");
 
-  const id = Number(claims.id ?? claims.sub);
-  if (!Number.isSafeInteger(id)) return errorPage("无法识别 Telegram 用户 id", 500);
+  // `id` is the numeric Telegram user id and only arrives with the `profile` scope; `sub` is a
+  // public subject identifier (19 digits, beyond Number.MAX_SAFE_INTEGER) so it is only usable as a
+  // fallback when it happens to be a manageable integer.
+  const asId = (v: unknown): number | null => {
+    const n = Number(v);
+    return Number.isSafeInteger(n) && n > 0 ? n : null;
+  };
+  const id = asId(claims.id) ?? asId(claims.sub);
+  if (id === null) {
+    console.error(
+      "telegram id_token has no usable user id",
+      JSON.stringify({ keys: Object.keys(claims), id: claims.id ?? null, sub: claims.sub ?? null }),
+    );
+    return errorPage("无法识别 Telegram 用户 id", 500);
+  }
 
   const name =
     (claims.name as string | undefined) ||
