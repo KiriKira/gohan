@@ -131,7 +131,12 @@ export const api = {
       access: Access | null;
       request: { note: string | null; requested_at: number | null } | null;
       features: { google: boolean; devLogin: boolean; openMode: boolean };
+      viewMode: "public" | "members";
+      canView: boolean;
     }>("GET", "/api/me"),
+  siteSettings: () => req<{ view_mode: "public" | "members" }>("GET", "/api/admin/settings"),
+  setSiteSettings: (body: { view_mode: "public" | "members" }) =>
+    req<{ view_mode: "public" | "members" }>("PUT", "/api/admin/settings", body),
   requestAccess: (note: string) => req("POST", "/api/access/request", { note }),
   members: () => req<{ members: Member[] }>("GET", "/api/admin/members"),
   decide: (id: number, action: "approve" | "reject" | "revoke") =>

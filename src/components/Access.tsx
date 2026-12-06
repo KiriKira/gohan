@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, timeAgo, type Access, type Member } from "../api";
+import { api, loginUrl, timeAgo, type Access, type Member } from "../api";
 import { Avatar } from "./Ratings";
 
 /** Shown to logged-in users that are not (yet) allowed to post. */
@@ -32,7 +32,7 @@ export function PendingNotice({
       <div className="access-icon">⏳</div>
       <div className="grow">
         <b>等待审批</b>
-        <p className="muted small">你不在朋友群里，申请已经发给群管理员。审批通过或者加入群后，就能加店和写点评了。</p>
+        <p className="muted small">你不在朋友群里，申请已经发给群管理员。审批通过或者加入群后就能正常使用了。</p>
         <textarea
           rows={2}
           placeholder="介绍一下自己（会发给管理员，可选）"
@@ -174,6 +174,66 @@ export function Members({ toast }: { toast(m: string): void }) {
           </ul>
         </details>
       )}
+    </section>
+  );
+}
+
+/** Members-only mode, not logged in. */
+export function LoginGate() {
+  return (
+    <div className="gate">
+      <div className="gate-emoji">🍚</div>
+      <h2>朋友们的私房吃饭地图</h2>
+      <p className="muted">这里只对朋友群开放。用 Telegram 登录后，群成员可以直接查看，其他人需要管理员审批。</p>
+      <a className="btn tg lg" href={loginUrl()}>
+        用 Telegram 登录
+      </a>
+    </div>
+  );
+}
+
+/** Admin switch: who may browse the site. */
+export function SiteSettings({ onChanged, toast }: { onChanged(): void; toast(m: string): void }) {
+  const [mode, setMode] = useState<"public" | "members" | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    api.siteSettings().then((r) => setMode(r.view_mode), (e) => toast(e.message));
+  }, [toast]);
+  if (!mode) return null;
+  const set = async (m: "public" | "members") => {
+    if (m === mode) return;
+    setBusy(true);
+    try {
+      setMode((await api.setSiteSettings({ view_mode: m })).view_mode);
+      onChanged();
+      toast(m === "public" ? "现在所有人都能浏览" : "现在只有成员能浏览");
+    } catch (e) {
+      toast((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <section>
+      <h3>站点设置</h3>
+      <div className="setting-row">
+        <div className="grow">
+          <div className="setting-title">谁能浏览地图</div>
+          <div className="muted small">
+            {mode === "members"
+              ? "只有群成员、白名单和审批通过的人能看到店铺、点评和照片。未登录的请求会被直接拒绝，不读数据库也不读图片。"
+              : "任何人打开链接都能浏览店铺、点评和照片；加店和点评仍然需要审批。"}
+          </div>
+        </div>
+      </div>
+      <div className="seg" role="radiogroup" aria-label="谁能浏览地图">
+        <button role="radio" aria-checked={mode === "members"} className={mode === "members" ? "on" : ""} disabled={busy} onClick={() => set("members")}>
+          🔒 仅成员
+        </button>
+        <button role="radio" aria-checked={mode === "public"} className={mode === "public" ? "on" : ""} disabled={busy} onClick={() => set("public")}>
+          🌏 所有人
+        </button>
+      </div>
     </section>
   );
 }

@@ -20,6 +20,8 @@ export interface Env {
   /** Extra approvers besides the group's admins */
   ADMIN_TELEGRAM_IDS?: string;
   DEV_LOGIN?: string;
+  /** Default view mode until an admin changes it in the UI: "members" (default) or "public" */
+  VIEW_MODE?: string;
 }
 
 export interface User {

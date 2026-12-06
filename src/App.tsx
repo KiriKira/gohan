@@ -9,7 +9,7 @@ import { ReviewComposer } from "./components/ReviewComposer";
 import { AddPlace } from "./components/AddPlace";
 import { Settings } from "./components/Settings";
 import { Avatar } from "./components/Ratings";
-import { PendingNotice } from "./components/Access";
+import { LoginGate, PendingNotice } from "./components/Access";
 
 function useMedia(q: string) {
   const [m, setM] = useState(() => matchMedia(q).matches);
@@ -33,6 +33,7 @@ export function App() {
   const [access, setAccess] = useState<Access | null>(null);
   const [requestNote, setRequestNote] = useState<string | null>(null);
   const [pendingCount, setPendingCount] = useState(0);
+  const [canView, setCanView] = useState<boolean | null>(null);
   const [features, setFeatures] = useState({ google: false, devLogin: false, openMode: true });
   const [places, setPlaces] = useState<PlaceSummary[] | null>(null);
   const [version, setVersion] = useState(0);
@@ -65,6 +66,7 @@ export function App() {
     setAccess(r.access);
     setRequestNote(r.request?.note ?? null);
     setFeatures(r.features);
+    setCanView(r.canView);
     if (r.access?.admin) {
       api.members().then(
         (m) => setPendingCount(m.members.filter((x) => x.approval === "pending" && !x.in_group && !x.whitelisted).length),
@@ -76,8 +78,14 @@ export function App() {
 
   useEffect(() => {
     refreshMe();
-    loadPlaces().catch(() => setPlaces([]));
-  }, [loadPlaces, refreshMe]);
+  }, [refreshMe]);
+
+  // Only fetch data the viewer is allowed to see (members-only mode)
+  useEffect(() => {
+    if (canView === null) return;
+    if (canView) loadPlaces().catch(() => setPlaces([]));
+    else setPlaces([]);
+  }, [canView, loadPlaces]);
 
   // Waiting for approval: pick it up as soon as the user comes back to the tab
   useEffect(() => {
@@ -126,10 +134,10 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [places]);
 
-  // Make sure people waiting for approval see the notice on phones
+  // Make sure people waiting for approval (or locked out) see the notice on phones
   useEffect(() => {
-    if (me && access && access.status !== "ok") setSheet((s) => (s === "peek" ? "half" : s));
-  }, [me, access]);
+    if ((me && access && access.status !== "ok") || canView === false) setSheet((s) => (s === "peek" ? "half" : s));
+  }, [me, access, canView]);
 
   // Mobile sheet follows the route
   useEffect(() => {
@@ -205,8 +213,11 @@ export function App() {
     return { left: panelVisible ? 432 : 0, bottom: 0 };
   }, [mobile, sheet, panelVisible, picking]);
 
+  const gated = canView !== true && (route.view === "home" || route.view === "place");
   let content: React.ReactNode;
-  switch (route.view) {
+  if (gated && canView === null) content = <PanelLoading />;
+  else if (gated) content = me ? pendingNotice : <LoginGate />;
+  else switch (route.view) {
     case "place":
       content = (
         <PlacePanel
@@ -273,7 +284,9 @@ export function App() {
   }
 
   return (
-    <div className={`app ${mobile ? "mobile" : "desktop"} ${picking ? "picking" : ""} sheet-${sheet} route-${route.view}`}>
+    <div
+      className={`app ${mobile ? "mobile" : "desktop"} ${picking ? "picking" : ""} sheet-${sheet} route-${route.view} ${canView === false ? "locked" : ""}`}
+    >
       <MapView
         places={filtered}
         selectedId={route.id}
@@ -331,8 +344,8 @@ export function App() {
             {(pendingCount > 0 || (access && !canPost)) && <span className="pending-dot" />}
           </button>
         ) : (
-          <a className="btn tg" href={loginUrl()}>
-            <TelegramIcon /> 登录
+          <a className="btn tg" href={loginUrl()} aria-label="Telegram 登录">
+            <TelegramIcon /> <span className="label">登录</span>
           </a>
         )}
       </div>
@@ -423,6 +436,16 @@ function SheetHandle({ onToggle, onDrag }: { onToggle(): void; onDrag(dy: number
       }}
     >
       <span />
+    </div>
+  );
+}
+
+function PanelLoading() {
+  return (
+    <div className="list">
+      <div className="sk sk-card" />
+      <div className="sk sk-card" />
+      <div className="sk sk-card" />
     </div>
   );
 }

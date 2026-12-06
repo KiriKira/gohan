@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { api, timeAgo, type Access, type User } from "../api";
 import { navigate } from "../router";
 import { Avatar } from "./Ratings";
-import { AccessBadge, Members, PendingNotice } from "./Access";
+import { AccessBadge, Members, PendingNotice, SiteSettings } from "./Access";
 
 type Token = { id: string; name: string; created_at: number; last_used_at: number | null };
 
@@ -38,6 +38,7 @@ export function Settings({ me, access, note, onRefresh, onLogout, toast }: Props
       </div>
 
       {access.status !== "ok" && <PendingNotice access={access} note={note} onRefresh={onRefresh} toast={toast} />}
+      {access.admin && <SiteSettings onChanged={onRefresh} toast={toast} />}
       {access.admin && <Members toast={toast} />}
       {access.status === "ok" && <McpTokens toast={toast} />}
     </div>

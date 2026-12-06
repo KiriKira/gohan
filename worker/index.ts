@@ -3,6 +3,7 @@ import type { AppEnv, Env } from "./env";
 import { auth, createApiToken, loadUser, requireAdmin, requireUser } from "./auth";
 import { decide, isOpenMode, listMembers, submitRequest, type Decision } from "./access";
 import { telegramWebhook } from "./webhook";
+import { getViewMode, requireViewer, setViewMode } from "./settings";
 import { mcpHandler } from "./mcp";
 import { googleSearch, resolveLinks } from "./links";
 import {
@@ -34,14 +35,18 @@ app.all("/mcp", mcpHandler);
 app.post("/telegram/webhook", telegramWebhook);
 
 // ---------- photos (served from R2) ----------
-app.get("/photos/*", async (c) => {
+app.get("/photos/*", requireViewer, async (c) => {
   const key = decodeURIComponent(new URL(c.req.url).pathname.slice("/photos/".length));
   const obj = await c.env.PHOTOS.get(key);
   if (!obj) return c.notFound();
   const headers = new Headers();
   obj.writeHttpMetadata(headers);
   headers.set("etag", obj.httpEtag);
-  headers.set("cache-control", "public, max-age=31536000, immutable");
+  // Members-only photos must not end up in shared caches
+  headers.set(
+    "cache-control",
+    (await getViewMode(c.env)) === "public" ? "public, max-age=31536000, immutable" : "private, max-age=31536000, immutable",
+  );
   return new Response(obj.body, { headers });
 });
 
@@ -50,6 +55,7 @@ const api = new Hono<AppEnv>();
 
 api.get("/me", async (c) => {
   const user = c.get("user");
+  const viewMode = await getViewMode(c.env);
   let request: { note: string | null; requested_at: number | null } | null = null;
   if (user && c.get("access")?.status !== "ok") {
     request = await c.env.DB.prepare("SELECT approval_note AS note, requested_at FROM users WHERE id = ?1").bind(user.id).first();
@@ -59,6 +65,8 @@ api.get("/me", async (c) => {
     access: c.get("access"),
     request,
     features: { google: !!c.env.GOOGLE_MAPS_API_KEY, devLogin: c.env.DEV_LOGIN === "1", openMode: isOpenMode(c.env) },
+    viewMode,
+    canView: viewMode === "public" || c.get("access")?.status === "ok",
   });
 });
 
@@ -72,6 +80,15 @@ api.post("/access/request", async (c) => {
   return c.json({ ok: true });
 });
 
+api.get("/admin/settings", requireAdmin, async (c) => c.json({ view_mode: await getViewMode(c.env) }));
+
+api.put("/admin/settings", requireAdmin, async (c) => {
+  const { view_mode } = await c.req.json<{ view_mode?: string }>();
+  if (view_mode !== "public" && view_mode !== "members") throw new HttpError(400, "view_mode 只能是 public 或 members");
+  await setViewMode(c.env, view_mode, c.get("user")!.id);
+  return c.json({ view_mode });
+});
+
 api.get("/admin/members", requireAdmin, async (c) => c.json({ members: await listMembers(c.env) }));
 
 api.post("/admin/members/:id", requireAdmin, async (c) => {
@@ -82,7 +99,7 @@ api.post("/admin/members/:id", requireAdmin, async (c) => {
   return c.json({ members: await listMembers(c.env) });
 });
 
-api.get("/places", async (c) => {
+api.get("/places", requireViewer, async (c) => {
   const places = await listPlaces(c.env, {
     q: c.req.query("q") || undefined,
     verdict: parseVerdict(c.req.query("verdict")) ?? undefined,
@@ -90,7 +107,7 @@ api.get("/places", async (c) => {
   return c.json({ places }, 200, { "cache-control": "no-store" });
 });
 
-api.get("/places/:id", async (c) => c.json(await getPlace(c.env, c.req.param("id"))));
+api.get("/places/:id", requireViewer, async (c) => c.json(await getPlace(c.env, c.req.param("id"))));
 
 api.post("/places", requireUser, async (c) => {
   const body = await c.req.json();

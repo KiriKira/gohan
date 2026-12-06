@@ -66,6 +66,13 @@ npx wrangler login
    - 如果 `TELEGRAM_GROUP_ID` 和白名单都没配，网站对所有 Telegram 用户开放。
    - bot 只需要在群里，查成员一般不需要管理员权限；如果查询失败，把 bot 设为管理员再试。
 
+   **浏览权限开关**：管理员在「设置 → 站点设置」里切换：
+
+   - 🔒 **仅成员**（默认）：只有能通过上面准入规则的人才能看店铺、点评和照片。未登录的请求在 Worker 里直接返回 401，不查数据库、不读 R2。
+   - 🌏 **所有人**：任何人都能浏览，加店和点评仍需准入。
+
+   `wrangler.jsonc` 里的 `VIEW_MODE` 只是默认值，在网页里改过之后以网页为准。切换后其他边缘节点最多 30 秒内生效。
+
 3. **Google 评分（推荐）**
    - 在 Google Cloud 启用 **Places API (New)**，建一个只允许 Places API 的 key。
    - `npx wrangler secret put GOOGLE_MAPS_API_KEY`
@@ -110,6 +117,7 @@ worker/        Cloudflare Worker
   access.ts    准入：群成员 / 白名单 / 审批
   telegram.ts  Bot API（查群成员、发审批消息、webhook）
   webhook.ts   Telegram webhook：审批按钮、/chatid
+  settings.ts  站点设置（浏览权限开关）
   links.ts     Google / 食べログ 链接解析与评分
   service.ts   店铺 / 点评 / 照片业务逻辑（REST 与 MCP 共用）
   mcp.ts       MCP（Streamable HTTP，无状态）
@@ -119,5 +127,6 @@ migrations/    D1 schema
 
 ## 已知限制
 
+- 「仅成员」能让被刷时每个请求都很便宜（不碰 D1/R2），但请求仍会计入 Worker 调用次数。想在 Worker 之前就挡住，请绑定自定义域名并在 Cloudflare 后台加一条 **WAF 速率限制规则**（例如对 `/api/*` 每 IP 每分钟 60 次）。前端静态文件不经过 Worker，不计次数。
 - 食べログ 没有公开 API，评分靠解析店铺页面；如果被限流或页面改版，会保留上一次的评分并在第二天重试。
 - 评分刷新是每天一次 Cron，每次刷新最旧的 25 家（6 天以内刷新过的跳过）。

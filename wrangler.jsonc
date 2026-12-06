@@ -35,6 +35,9 @@
     "ALLOWED_TELEGRAM_IDS": "",
     // Extra approvers besides the group's admins
     "ADMIN_TELEGRAM_IDS": "",
+    // Who can browse: "members" = only approved people (default), "public" = everyone.
+    // This is just the default; admins can switch it any time in 设置 › 站点设置.
+    "VIEW_MODE": "members",
     // Set to "1" only for local development: enables /auth/dev fake login
     "DEV_LOGIN": ""
   }
