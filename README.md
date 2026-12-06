@@ -132,6 +132,10 @@ npx wrangler login
 
 Secrets（`npx wrangler secret put <名字>`）：`TELEGRAM_CLIENT_SECRET`、`TELEGRAM_BOT_TOKEN`、`GOOGLE_MAPS_API_KEY`（可选）。
 
+### 自动部署（Workers Builds）
+
+线上已经接好了 Cloudflare Workers Builds：`main` 分支有新提交时，Cloudflare 自动执行 `npm run build`，然后 `npm run deploy:ci`（先应用新的 D1 迁移，再 `wrangler deploy`）。所以平时只要把改动合并到 `main` 就会上线，迁移也不用手动跑。构建日志在 Cloudflare 后台 Workers → gohan → Deployments。
+
 ## 本地开发
 
 ```bash

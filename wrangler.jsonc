@@ -14,7 +14,7 @@
       "binding": "DB",
       "database_name": "gohan",
       // Replace with the id printed by `wrangler d1 create gohan`
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "c784b3bf-a2d0-47ac-8f7e-830a277f9c67",
       "migrations_dir": "migrations"
     }
   ],
