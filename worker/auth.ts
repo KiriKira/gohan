@@ -184,8 +184,9 @@ auth.get("/callback", async (c) => {
     jwksUri = cfg.jwks_uri;
   }
   let claims: JWTPayload & Record<string, unknown>;
+  let alg: string | undefined;
   try {
-    ({ payload: claims } = await jwtVerify(id_token, jwks, {
+    ({ payload: claims, protectedHeader: { alg } } = await jwtVerify(id_token, jwks, {
       issuer: ISSUER,
       audience: clientId(c.env),
     }));
@@ -207,9 +208,16 @@ auth.get("/callback", async (c) => {
   if (id === null) {
     console.error(
       "telegram id_token has no usable user id",
-      JSON.stringify({ keys: Object.keys(claims), id: claims.id ?? null, sub: claims.sub ?? null }),
+      JSON.stringify({ alg, keys: Object.keys(claims), id: claims.id ?? null }),
     );
-    return errorPage("无法识别 Telegram 用户 id", 500);
+    // Telegram only releases the `profile` claims for RS256-signed tokens; with EdDSA / ES256K it
+    // silently drops everything but `openid`.
+    return errorPage(
+      claims.name === undefined && claims.preferred_username === undefined
+        ? `Telegram 没有返回用户资料（id_token 签名算法：${alg ?? "未知"}）。请在 BotFather › Bot Settings › Web Login › Advanced 把 ID token 签名算法改成 RS256。`
+        : "无法识别 Telegram 用户 id",
+      500,
+    );
   }
 
   const name =
