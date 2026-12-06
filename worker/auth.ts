@@ -195,14 +195,15 @@ auth.get("/callback", async (c) => {
   }
   if (claims.nonce !== undefined && claims.nonce !== flow.nonce) return errorPage("nonce 校验失败");
 
-  // `id` is the numeric Telegram user id and only arrives with the `profile` scope; `sub` is a
-  // public subject identifier (19 digits, beyond Number.MAX_SAFE_INTEGER) so it is only usable as a
-  // fallback when it happens to be a manageable integer.
+  // `id` is the numeric Telegram user id and only arrives with the `profile` scope. `sub` is a
+  // separate subject identifier whose relation to the user id isn't documented, so it is never used
+  // as one: a sub that happened to equal someone else's user id would log in as that person, and
+  // group membership checks need the real id anyway.
   const asId = (v: unknown): number | null => {
     const n = Number(v);
     return Number.isSafeInteger(n) && n > 0 ? n : null;
   };
-  const id = asId(claims.id) ?? asId(claims.sub);
+  const id = asId(claims.id);
   if (id === null) {
     console.error(
       "telegram id_token has no usable user id",
