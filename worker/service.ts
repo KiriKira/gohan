@@ -1,7 +1,7 @@
 import type { Env, User } from "./env";
 import { classifyLink, distanceM, freshRatings, resolveLinks, type LinkInfo } from "./links";
-import { HttpError, newId, now, parseVerdict, type Verdict } from "./util";
-import { PREFECTURES, normalizeCity, parseJpAddress } from "../shared/jp";
+import { HttpError, newId, now, parseVerdict, randomToken, sha256, type Verdict } from "./util";
+import { PREFECTURES, normalizeCity, normalizeText, parseJpAddress, regionOf } from "../shared/jp";
 import { reverseGeocode } from "./geocode";
 
 /* Business logic shared by the REST API and the MCP endpoint. */
@@ -40,7 +40,7 @@ const SUMMARY_SQL = `
 WITH latest AS (
   SELECT r.place_id, r.verdict,
          ROW_NUMBER() OVER (PARTITION BY r.place_id, r.user_id ORDER BY r.created_at DESC, r.rowid DESC) AS rn
-  FROM reviews r
+  FROM reviews r WHERE r.verdict IS NOT NULL
 )
 SELECT p.*,
   COALESCE(SUM(l.verdict = 'must'), 0)   AS c_must,
@@ -74,22 +74,50 @@ function toSummary(row: any): PlaceSummary {
   };
 }
 
+/*
+ * The place list is the most expensive query (it reads every place, review and cover photo), and
+ * both the map and MCP's search_places need it. It is cached per isolate and keyed by a data
+ * version that every write bumps: a cache check costs one row read instead of thousands, which
+ * keeps a looping agent far away from D1's 5M rows/day.
+ */
+let listCache: { version: string; places: PlaceSummary[] } | null = null;
+
+async function dataVersion(env: Env): Promise<string> {
+  const row = await env.DB.prepare("SELECT value FROM settings WHERE key = 'data_version'").first<{ value: string }>();
+  return row?.value ?? "0";
+}
+
+/** Marks the place list as changed. Call after every write that affects it. */
+export async function touch(env: Env) {
+  await env.DB.prepare(
+    `INSERT INTO settings (key, value, updated_at) VALUES ('data_version', ?1, unixepoch())
+     ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+  )
+    .bind(newId(10))
+    .run();
+}
+
+async function allPlaces(env: Env): Promise<PlaceSummary[]> {
+  const version = await dataVersion(env);
+  if (listCache?.version === version) return listCache.places;
+  const { results } = await env.DB.prepare(
+    `${SUMMARY_SQL} GROUP BY p.id ORDER BY COALESCE(last_review_at, p.created_at) DESC LIMIT 5000`,
+  ).all();
+  const places = results.map(toSummary);
+  listCache = { version, places };
+  return places;
+}
+
 export async function listPlaces(env: Env, opts: { q?: string; verdict?: Verdict; limit?: number } = {}) {
-  const where: string[] = [];
-  const binds: unknown[] = [];
+  let places = await allPlaces(env);
   if (opts.q) {
-    binds.push(`%${opts.q}%`);
-    const i = binds.length;
-    where.push(
-      `(p.name LIKE ?${i} OR p.area LIKE ?${i} OR p.prefecture LIKE ?${i} OR p.genre LIKE ?${i} OR p.address LIKE ?${i})`,
+    const q = normalizeText(opts.q);
+    places = places.filter((p) =>
+      [p.name, p.area, p.prefecture, regionOf(p.prefecture)?.name, p.genre, p.address].some((f) => f && normalizeText(f).includes(q)),
     );
   }
-  const sql = `${SUMMARY_SQL} ${where.length ? "WHERE " + where.join(" AND ") : ""}
-    GROUP BY p.id ORDER BY COALESCE(last_review_at, p.created_at) DESC LIMIT ${Math.min(opts.limit ?? 2000, 5000)}`;
-  const { results } = await env.DB.prepare(sql).bind(...binds).all();
-  let places = results.map(toSummary);
   if (opts.verdict) places = places.filter((p) => p.verdict === opts.verdict);
-  return places;
+  return opts.limit ? places.slice(0, opts.limit) : places;
 }
 
 export async function getPlace(env: Env, id: string) {
@@ -122,7 +150,7 @@ export async function getPlace(env: Env, id: string) {
     creator,
     reviews: (reviews as any[]).map((r) => ({
       id: r.id,
-      verdict: r.verdict as Verdict,
+      verdict: (r.verdict ?? null) as Verdict | null,
       body: r.body,
       created_at: r.created_at,
       updated_at: r.updated_at,
@@ -241,12 +269,19 @@ export async function createPlace(env: Env, user: User, input: PlaceInput) {
       prefecture ?? null,
     )
     .run();
+  await touch(env);
   return { place: await getPlace(env, id), created: true, warnings: info.warnings };
 }
 
-export async function updatePlace(env: Env, _user: User, id: string, input: PlaceInput) {
+export function canEditPlace(place: { created_by: number | null }, user: User, admin: boolean) {
+  return admin || place.created_by === user.id;
+}
+
+/** Only the person who added the place and admins can change it. */
+export async function updatePlace(env: Env, user: User, id: string, input: PlaceInput, admin = false) {
   const cur = await env.DB.prepare("SELECT * FROM places WHERE id = ?1").bind(id).first<PlaceRow>();
   if (!cur) throw new HttpError(404, "店铺不存在");
+  if (!canEditPlace(cur, user, admin)) throw new HttpError(403, "只有添加这家店的人和管理员可以修改店铺信息");
   const sets: string[] = [];
   const binds: unknown[] = [];
   const set = (col: string, v: unknown) => {
@@ -303,6 +338,7 @@ export async function updatePlace(env: Env, _user: User, id: string, input: Plac
       if (String(e).includes("UNIQUE")) throw new HttpError(409, "这个链接已经属于另一家店了");
       throw e;
     }
+    await touch(env);
   }
   return getPlace(env, id);
 }
@@ -321,10 +357,11 @@ export async function refreshPlace(env: Env, id: string, opts: { strict?: boolea
   )
     .bind(...cols.map((c) => (r as any)[c]), now(), id)
     .run();
+  if (cols.length) await touch(env);
 }
 
 /** Cron: refresh the stalest ratings (Tabelog is polite-rate-limited by keeping batches small). */
-export async function refreshStaleRatings(env: Env, batch = 25) {
+export async function refreshStaleRatings(env: Env, batch = 4) {
   const { results } = await env.DB.prepare(
     `SELECT id FROM places WHERE (google_place_id IS NOT NULL OR tabelog_url IS NOT NULL)
        AND COALESCE(ratings_updated_at, 0) < ?1 ORDER BY COALESCE(ratings_updated_at, 0) LIMIT ?2`,
@@ -342,8 +379,9 @@ export async function refreshStaleRatings(env: Env, batch = 25) {
 
 // ---------- reviews & photos ----------
 
-const MAX_PHOTO_BYTES = 12 * 1024 * 1024;
-const IMAGE_TYPES: Record<string, string> = {
+export const MAX_PHOTO_BYTES = 12 * 1024 * 1024;
+export const MAX_REVIEW_PHOTOS = 20;
+const IMAGE_EXT: Record<string, string> = {
   "image/jpeg": "jpg",
   "image/png": "png",
   "image/webp": "webp",
@@ -352,6 +390,22 @@ const IMAGE_TYPES: Record<string, string> = {
   "image/heic": "heic",
 };
 
+/** Detects the image type from its first bytes (curl often sends application/octet-stream). */
+function sniffImage(data: ArrayBuffer): string | null {
+  const b = new Uint8Array(data, 0, Math.min(16, data.byteLength));
+  const ascii = (from: number, to: number) => String.fromCharCode(...b.slice(from, to));
+  if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return "image/jpeg";
+  if (b[0] === 0x89 && ascii(1, 4) === "PNG") return "image/png";
+  if (ascii(0, 4) === "GIF8") return "image/gif";
+  if (ascii(0, 4) === "RIFF" && ascii(8, 12) === "WEBP") return "image/webp";
+  if (ascii(4, 8) === "ftyp") {
+    const brand = ascii(8, 12);
+    if (brand === "avif" || brand === "avis") return "image/avif";
+    if (["heic", "heix", "hevc", "mif1", "msf1"].includes(brand)) return "image/heic";
+  }
+  return null;
+}
+
 export async function storePhoto(
   env: Env,
   user: User,
@@ -359,12 +413,12 @@ export async function storePhoto(
   contentType: string,
   dims?: { width?: number; height?: number },
 ) {
-  const type = contentType.split(";")[0].trim().toLowerCase();
-  const ext = IMAGE_TYPES[type];
-  if (!ext) throw new HttpError(415, `不支持的图片格式：${type}`);
   if (data.byteLength > MAX_PHOTO_BYTES) throw new HttpError(413, "图片太大了（上限 12MB）");
+  const declared = contentType.split(";")[0].trim().toLowerCase();
+  const type = sniffImage(data) ?? (IMAGE_EXT[declared] ? declared : null);
+  if (!type) throw new HttpError(415, "不是支持的图片格式（JPEG / PNG / WebP / AVIF / GIF / HEIC）");
   const id = newId(16);
-  const key = `${user.id}/${id}.${ext}`;
+  const key = `${user.id}/${id}.${IMAGE_EXT[type]}`;
   await env.PHOTOS.put(key, data, { httpMetadata: { contentType: type, cacheControl: "public, max-age=31536000, immutable" } });
   await env.DB.prepare("INSERT INTO photos (id, user_id, r2_key, width, height) VALUES (?1, ?2, ?3, ?4, ?5)")
     .bind(id, user.id, key, dims?.width ?? null, dims?.height ?? null)
@@ -382,21 +436,73 @@ export async function storePhotoFromUrl(env: Env, user: User, url: string) {
   return storePhoto(env, user, await res.arrayBuffer(), res.headers.get("content-type") ?? "");
 }
 
+export function decodeBase64(s: string): ArrayBuffer {
+  const clean = s.replace(/^data:[^,]+,/, "").replace(/\s/g, "");
+  // Native decoder where available: the free plan only allows 10 ms of CPU per request
+  const native = (Uint8Array as any).fromBase64 as ((s: string) => Uint8Array) | undefined;
+  if (native) return native(clean).buffer as ArrayBuffer;
+  const bin = atob(clean);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out.buffer;
+}
+
+/** verdict: undefined = not given, null = no verdict (photo-only post) */
+function readVerdict(v: unknown): Verdict | null | undefined {
+  if (v === undefined) return undefined;
+  if (v === null || v === "") return null;
+  const parsed = parseVerdict(v);
+  if (!parsed) throw new HttpError(400, "评价必须是 必吃 / 可吃 / 果腹 / 拉完了 之一（或留空）");
+  return parsed;
+}
+
+function readBody(v: unknown): string | undefined {
+  return typeof v === "string" ? v.trim().slice(0, 5000) : undefined;
+}
+
+function readIds(v: unknown): string[] | undefined {
+  if (v === undefined || v === null) return undefined;
+  if (!Array.isArray(v)) throw new HttpError(400, "photo_ids 必须是数组");
+  return [...new Set(v.filter((x): x is string => typeof x === "string" && x.length > 0))];
+}
+
+/** Photos the user uploaded and hasn't used in a review yet. */
+async function checkUnattached(env: Env, user: User, ids: string[]) {
+  if (!ids.length) return;
+  const { results } = await env.DB.prepare(
+    `SELECT id FROM photos WHERE user_id = ?1 AND review_id IS NULL AND id IN (${ids.map((_, i) => `?${i + 2}`).join(",")})`,
+  )
+    .bind(user.id, ...ids)
+    .all<{ id: string }>();
+  if (results.length !== ids.length) {
+    const ok = new Set(results.map((r) => r.id));
+    throw new HttpError(400, `这些照片不存在、不是你上传的或已经用在别的点评里：${ids.filter((x) => !ok.has(x)).join(", ")}`);
+  }
+}
+
+const EMPTY_REVIEW = "点评至少要有评价、文字或照片中的一样";
+
+/**
+ * Posts a review. Everything is optional except that it can't be completely empty, so an agent
+ * can drop photos first and the verdict / text can be added later with updateReview.
+ */
 export async function createReview(
   env: Env,
   user: User,
   placeId: string,
-  input: { verdict: unknown; body?: unknown; photo_ids?: unknown },
+  input: { verdict?: unknown; body?: unknown; photo_ids?: unknown },
 ) {
-  const verdict = parseVerdict(input.verdict);
-  if (!verdict) throw new HttpError(400, "评价必须是 必吃 / 可吃 / 果腹 / 拉完了 之一");
+  const verdict = readVerdict(input.verdict) ?? null;
+  const body = readBody(input.body) ?? "";
+  const photoIds = readIds(input.photo_ids) ?? [];
+  if (photoIds.length > MAX_REVIEW_PHOTOS) throw new HttpError(400, `一条点评最多 ${MAX_REVIEW_PHOTOS} 张照片`);
+  if (!verdict && !body && !photoIds.length) throw new HttpError(400, EMPTY_REVIEW);
   const place = await env.DB.prepare("SELECT id FROM places WHERE id = ?1").bind(placeId).first();
   if (!place) throw new HttpError(404, "店铺不存在");
-  const body = typeof input.body === "string" ? input.body.trim().slice(0, 5000) : "";
-  const photoIds = Array.isArray(input.photo_ids) ? input.photo_ids.filter((x): x is string => typeof x === "string").slice(0, 12) : [];
+  await checkUnattached(env, user, photoIds);
 
   const id = newId(12);
-  const stmts = [
+  await env.DB.batch([
     env.DB.prepare("INSERT INTO reviews (id, place_id, user_id, verdict, body) VALUES (?1, ?2, ?3, ?4, ?5)").bind(
       id,
       placeId,
@@ -412,22 +518,59 @@ export async function createReview(
         user.id,
       ),
     ),
-  ];
-  await env.DB.batch(stmts);
+  ]);
+  await touch(env);
   return id;
 }
 
-export async function updateReview(env: Env, user: User, id: string, input: { verdict?: unknown; body?: unknown }) {
-  const r = await env.DB.prepare("SELECT user_id FROM reviews WHERE id = ?1").bind(id).first<{ user_id: number }>();
+/**
+ * Edits your own review. Photos:
+ *   photo_ids         – the complete new list, in order (what the web editor sends)
+ *   add_photo_ids     – append newly uploaded photos
+ *   remove_photo_ids  – drop photos (deleted from storage too)
+ */
+export async function updateReview(
+  env: Env,
+  user: User,
+  id: string,
+  input: { verdict?: unknown; body?: unknown; photo_ids?: unknown; add_photo_ids?: unknown; remove_photo_ids?: unknown },
+) {
+  const r = await env.DB.prepare("SELECT user_id, place_id, verdict, body FROM reviews WHERE id = ?1")
+    .bind(id)
+    .first<{ user_id: number; place_id: string; verdict: Verdict | null; body: string }>();
   if (!r) throw new HttpError(404, "点评不存在");
   if (r.user_id !== user.id) throw new HttpError(403, "只能修改自己的点评");
-  const verdict = input.verdict !== undefined ? parseVerdict(input.verdict) : undefined;
-  if (verdict === null) throw new HttpError(400, "评价必须是 必吃 / 可吃 / 果腹 / 拉完了 之一");
-  await env.DB.prepare(
-    "UPDATE reviews SET verdict = COALESCE(?1, verdict), body = COALESCE(?2, body), updated_at = ?3 WHERE id = ?4",
-  )
-    .bind(verdict ?? null, typeof input.body === "string" ? input.body.trim().slice(0, 5000) : null, now(), id)
-    .run();
+
+  const verdictIn = readVerdict(input.verdict);
+  const bodyIn = readBody(input.body);
+  const verdict = verdictIn === undefined ? r.verdict : verdictIn;
+  const body = bodyIn ?? r.body;
+
+  const { results: current } = await env.DB.prepare("SELECT id, r2_key FROM photos WHERE review_id = ?1 ORDER BY position")
+    .bind(id)
+    .all<{ id: string; r2_key: string }>();
+  const currentIds = current.map((p) => p.id);
+  const full = readIds(input.photo_ids);
+  const add = readIds(input.add_photo_ids) ?? [];
+  const remove = new Set(readIds(input.remove_photo_ids) ?? []);
+  const next = full ?? [...currentIds.filter((x) => !remove.has(x)), ...add.filter((x) => !currentIds.includes(x))];
+  if (next.length > MAX_REVIEW_PHOTOS) throw new HttpError(400, `一条点评最多 ${MAX_REVIEW_PHOTOS} 张照片`);
+  if (!verdict && !body && !next.length) throw new HttpError(400, `${EMPTY_REVIEW}；不要了就直接删除`);
+
+  const added = next.filter((x) => !currentIds.includes(x));
+  await checkUnattached(env, user, added);
+  const removed = current.filter((p) => !next.includes(p.id));
+
+  await env.DB.batch([
+    env.DB.prepare("UPDATE reviews SET verdict = ?1, body = ?2, updated_at = ?3 WHERE id = ?4").bind(verdict, body, now(), id),
+    ...removed.map((p) => env.DB.prepare("DELETE FROM photos WHERE id = ?1").bind(p.id)),
+    ...next.map((pid, i) =>
+      env.DB.prepare("UPDATE photos SET review_id = ?1, position = ?2 WHERE id = ?3 AND user_id = ?4").bind(id, i, pid, user.id),
+    ),
+  ]);
+  if (removed.length) await env.PHOTOS.delete(removed.map((p) => p.r2_key));
+  await touch(env);
+  return r.place_id;
 }
 
 export async function deleteReview(env: Env, user: User, id: string) {
@@ -435,24 +578,89 @@ export async function deleteReview(env: Env, user: User, id: string) {
   if (!r) throw new HttpError(404, "点评不存在");
   if (r.user_id !== user.id) throw new HttpError(403, "只能删除自己的点评");
   const { results } = await env.DB.prepare("SELECT r2_key FROM photos WHERE review_id = ?1").bind(id).all<{ r2_key: string }>();
-  if (results.length) await env.PHOTOS.delete(results.map((p) => p.r2_key));
   await env.DB.batch([
     env.DB.prepare("DELETE FROM photos WHERE review_id = ?1").bind(id),
     env.DB.prepare("DELETE FROM reviews WHERE id = ?1").bind(id),
   ]);
+  if (results.length) await env.PHOTOS.delete(results.map((p) => p.r2_key));
+  await touch(env);
 }
 
-/** Deletes a place only when nobody has reviewed it yet (avoid wiping friends' reviews). */
-export async function deletePlace(env: Env, user: User, id: string) {
+/**
+ * Admins can delete any place. The person who added it can delete it while nobody else has
+ * posted there (their own photo-only post doesn't block it), so friends' reviews are never wiped.
+ */
+export async function deletePlace(env: Env, user: User, id: string, admin = false) {
   const p = await env.DB.prepare(
-    "SELECT created_by, (SELECT COUNT(*) FROM reviews WHERE place_id = places.id) AS n FROM places WHERE id = ?1",
+    "SELECT created_by, (SELECT COUNT(*) FROM reviews WHERE place_id = places.id AND user_id != ?2) AS others FROM places WHERE id = ?1",
+  )
+    .bind(id, user.id)
+    .first<{ created_by: number | null; others: number }>();
+  if (!p) throw new HttpError(404, "店铺不存在");
+  if (!admin) {
+    if (p.created_by !== user.id) throw new HttpError(403, "只有添加者和管理员可以删除");
+    if (p.others > 0) throw new HttpError(409, "已经有朋友点评了，不能删除（可以找管理员）");
+  }
+  const { results } = await env.DB.prepare(
+    "SELECT ph.r2_key FROM photos ph JOIN reviews r ON r.id = ph.review_id WHERE r.place_id = ?1",
   )
     .bind(id)
-    .first<{ created_by: number; n: number }>();
-  if (!p) throw new HttpError(404, "店铺不存在");
-  if (p.created_by !== user.id) throw new HttpError(403, "只有添加者可以删除");
-  if (p.n > 0) throw new HttpError(409, "已经有点评了，不能删除");
-  await env.DB.prepare("DELETE FROM places WHERE id = ?1").bind(id).run();
+    .all<{ r2_key: string }>();
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM photos WHERE review_id IN (SELECT id FROM reviews WHERE place_id = ?1)").bind(id),
+    env.DB.prepare("DELETE FROM reviews WHERE place_id = ?1").bind(id),
+    env.DB.prepare("DELETE FROM places WHERE id = ?1").bind(id),
+  ]);
+  for (let i = 0; i < results.length; i += 1000) await env.PHOTOS.delete(results.slice(i, i + 1000).map((p) => p.r2_key));
+  await touch(env);
+}
+
+// ---------- one-time upload links (for agents: curl a file without knowing the token) ----------
+
+export const TICKET_TTL = 30 * 60;
+
+export async function createUploadTicket(env: Env, user: User, count: number) {
+  const secret = randomToken(18);
+  const remaining = Math.min(Math.max(Math.floor(count) || 1, 1), MAX_REVIEW_PHOTOS);
+  const expires_at = now() + TICKET_TTL;
+  await env.DB.prepare("INSERT INTO upload_tickets (id, user_id, remaining, expires_at) VALUES (?1, ?2, ?3, ?4)")
+    .bind(await sha256(secret), user.id, remaining, expires_at)
+    .run();
+  return { path: `/api/upload/${secret}`, remaining, expires_at };
+}
+
+/** Uses up one upload of the ticket and returns its owner. */
+export async function redeemUploadTicket(env: Env, secret: string): Promise<User> {
+  const row = await env.DB.prepare(
+    `UPDATE upload_tickets SET remaining = remaining - 1 WHERE id = ?1 AND remaining > 0 AND expires_at > ?2
+     RETURNING user_id`,
+  )
+    .bind(await sha256(secret), now())
+    .first<{ user_id: number }>();
+  if (!row) throw new HttpError(403, "上传链接无效、已过期或次数用完了，请重新获取");
+  const user = await env.DB.prepare("SELECT id, name, username, avatar_url FROM users WHERE id = ?1").bind(row.user_id).first<User>();
+  if (!user) throw new HttpError(403, "用户不存在");
+  return user;
+}
+
+/** Cron housekeeping: unused uploads, expired upload links, old usage counters. */
+export async function cleanup(env: Env) {
+  const { results } = await env.DB.prepare(
+    "SELECT id, r2_key FROM photos WHERE review_id IS NULL AND created_at < ?1 ORDER BY created_at LIMIT 200",
+  )
+    .bind(now() - 3 * 86400)
+    .all<{ id: string; r2_key: string }>();
+  if (results.length) {
+    await env.PHOTOS.delete(results.map((p) => p.r2_key));
+    await env.DB.prepare(`DELETE FROM photos WHERE id IN (${results.map((_, i) => `?${i + 1}`).join(",")})`)
+      .bind(...results.map((p) => p.id))
+      .run();
+  }
+  const cutoff = new Date(Date.now() - 31 * 86400_000).toISOString().slice(0, 10);
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM upload_tickets WHERE expires_at < ?1").bind(now()),
+    env.DB.prepare("DELETE FROM usage WHERE day < ?1").bind(cutoff),
+  ]);
 }
 
 /** Fills prefecture / municipality for places added before the area filter existed. */
@@ -463,6 +671,7 @@ export async function backfillAreas(env: Env, limit = 5, allowGeocode = true) {
     .bind(limit)
     .all<{ id: string; address: string | null; area: string | null; lat: number; lng: number }>();
   let geocoded = 0;
+  let updated = 0;
   for (const p of results) {
     let { prefecture, city } = parseJpAddress(p.address);
     let address = p.address;
@@ -477,6 +686,8 @@ export async function backfillAreas(env: Env, limit = 5, allowGeocode = true) {
     await env.DB.prepare("UPDATE places SET prefecture = ?1, area = ?2, address = ?3 WHERE id = ?4")
       .bind(prefecture, city ?? normalizeCity(p.area) ?? null, address, p.id)
       .run();
+    updated++;
   }
+  if (updated) await touch(env);
   return results.length;
 }

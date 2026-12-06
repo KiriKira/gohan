@@ -11,13 +11,15 @@ interface Props {
   me: User | null;
   /** Logged in and allowed to post (group member / whitelisted / approved) */
   canPost: boolean;
+  /** Site admin: can edit and delete any place */
+  admin: boolean;
   version: number;
   onChanged(): void;
   toast(msg: string): void;
   onLoaded(p: PlaceDetail): void;
 }
 
-export function PlacePanel({ id, me, canPost, version, onChanged, toast, onLoaded }: Props) {
+export function PlacePanel({ id, me, canPost, admin, version, onChanged, toast, onLoaded }: Props) {
   const [place, setPlace] = useState<PlaceDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [lb, setLb] = useState<{ photos: string[]; i: number } | null>(null);
@@ -55,6 +57,10 @@ export function PlacePanel({ id, me, canPost, version, onChanged, toast, onLoade
 
   const allPhotos = place.reviews.flatMap((r) => r.photos.map((p) => p.url));
   const mine = me ? place.reviews.find((r) => r.user.id === me.id) : undefined;
+  // The place itself is edited by whoever added it, and by admins
+  const canEdit = canPost && !!me && (place.created_by === me.id || admin);
+  const othersPosted = place.reviews.some((r) => r.user.id !== me?.id);
+  const canDelete = canEdit && (admin || !othersPosted);
 
   const refresh = async () => {
     setBusy(true);
@@ -90,8 +96,8 @@ export function PlacePanel({ id, me, canPost, version, onChanged, toast, onLoade
         <button className="icon-btn" onClick={share} aria-label="分享" title="分享">
           ⤴
         </button>
-        {canPost && (
-          <button className="icon-btn" onClick={() => setEditing((x) => !x)} aria-label="编辑" title="编辑">
+        {canEdit && (
+          <button className="icon-btn" onClick={() => setEditing((x) => !x)} aria-label="编辑店铺信息" title="编辑店铺信息">
             ✎
           </button>
         )}
@@ -115,9 +121,25 @@ export function PlacePanel({ id, me, canPost, version, onChanged, toast, onLoade
         {place.address && <div className="addr">{place.address}</div>}
       </header>
 
-      {editing && canPost ? (
+      {editing && canEdit ? (
         <EditPlace
           place={place}
+          onDelete={
+            canDelete
+              ? async () => {
+                  const n = place.reviews.length;
+                  if (!confirm(n ? `删除这家店和它的 ${n} 条点评（含照片）？不能恢复。` : "删除这家店？")) return;
+                  try {
+                    await api.deletePlace(place.id);
+                    onChanged();
+                    toast("已删除");
+                    navigate("/", true);
+                  } catch (e) {
+                    toast((e as Error).message);
+                  }
+                }
+              : undefined
+          }
           onDone={(p) => {
             setEditing(false);
             if (p) {
@@ -153,9 +175,15 @@ export function PlacePanel({ id, me, canPost, version, onChanged, toast, onLoade
         <VerdictBar counts={place.counts} />
 
         {me && canPost ? (
-          <button className="btn primary block" onClick={() => navigate(`/p/${place.id}/review`)}>
-            {mine ? "再记一次" : "✍️ 写点评"}
-          </button>
+          mine && !mine.verdict ? (
+            <button className="btn primary block" onClick={() => navigate(`/p/${place.id}/review/${mine.id}`)}>
+              ✍️ 补上评价
+            </button>
+          ) : (
+            <button className="btn primary block" onClick={() => navigate(`/p/${place.id}/review`)}>
+              {mine ? "再记一次" : "✍️ 写点评"}
+            </button>
+          )
         ) : me ? (
           <button className="btn block" disabled>
             ⏳ 审批通过后就能点评
@@ -176,7 +204,10 @@ export function PlacePanel({ id, me, canPost, version, onChanged, toast, onLoade
                   <Avatar user={r.user} size={34} />
                   <div className="grow">
                     <div className="review-name">{r.user.name}</div>
-                    <div className="muted small">{timeAgo(r.created_at)}</div>
+                    <div className="muted small">
+                      {timeAgo(r.created_at)}
+                      {r.updated_at - r.created_at > 60 && " · 已编辑"}
+                    </div>
                   </div>
                   <VerdictPill verdict={r.verdict} size="sm" />
                 </div>
@@ -191,18 +222,27 @@ export function PlacePanel({ id, me, canPost, version, onChanged, toast, onLoade
                     ))}
                   </div>
                 )}
-                {me?.id === r.user.id && (
-                  <button
-                    className="link danger small"
-                    onClick={async () => {
-                      if (!confirm("删除这条点评？")) return;
-                      await api.deleteReview(r.id);
-                      setPlace(await api.place(place.id));
-                      onChanged();
-                    }}
-                  >
-                    删除
-                  </button>
+                {me?.id === r.user.id && canPost && (
+                  <div className="review-actions">
+                    <button className="link small" onClick={() => navigate(`/p/${place.id}/review/${r.id}`)}>
+                      {r.verdict ? "编辑" : "补评价 / 编辑"}
+                    </button>
+                    <button
+                      className="link danger small"
+                      onClick={async () => {
+                        if (!confirm("删除这条点评和它的照片？")) return;
+                        try {
+                          await api.deleteReview(r.id);
+                          setPlace(await api.place(place.id));
+                          onChanged();
+                        } catch (e) {
+                          toast((e as Error).message);
+                        }
+                      }}
+                    >
+                      删除
+                    </button>
+                  </div>
                 )}
               </li>
             );
@@ -219,7 +259,17 @@ export function PlacePanel({ id, me, canPost, version, onChanged, toast, onLoade
   );
 }
 
-function EditPlace({ place, onDone, toast }: { place: PlaceDetail; onDone(p?: PlaceDetail): void; toast(m: string): void }) {
+function EditPlace({
+  place,
+  onDone,
+  onDelete,
+  toast,
+}: {
+  place: PlaceDetail;
+  onDone(p?: PlaceDetail): void;
+  onDelete?: () => void;
+  toast(m: string): void;
+}) {
   const [f, setF] = useState({
     name: place.name,
     genre: place.genre ?? "",
@@ -279,6 +329,11 @@ function EditPlace({ place, onDone, toast }: { place: PlaceDetail; onDone(p?: Pl
       {field("google_url", "Google Maps 链接", "https://maps.app.goo.gl/…")}
       {field("tabelog_url", "食べログ 链接", "https://tabelog.com/…")}
       <div className="row-end">
+        {onDelete && (
+          <button type="button" className="link danger small grow-left" onClick={onDelete}>
+            删除这家店
+          </button>
+        )}
         <button type="button" className="btn ghost" onClick={() => onDone()}>
           取消
         </button>

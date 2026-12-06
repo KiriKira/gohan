@@ -20,8 +20,9 @@
   ],
   "r2_buckets": [{ "binding": "PHOTOS", "bucket_name": "gohan-photos" }],
   "triggers": {
-    // Refresh Google / Tabelog ratings once a day (04:17 JST)
-    "crons": ["17 19 * * *"]
+    // Hourly, small batches: refresh stale Google / Tabelog ratings, fill missing areas, clean up
+    // unused uploads. Each run stays well inside the free plan per-invocation limits.
+    "crons": ["17 * * * *"]
   },
   "vars": {
     // Your bot's numeric id (the part before ":" in the bot token). Optional if TELEGRAM_BOT_TOKEN is set.
@@ -39,8 +40,19 @@
     // This is just the default; admins can switch it any time in 设置 › 站点设置.
     "VIEW_MODE": "members",
     // Set to "1" only for local development: enables /auth/dev fake login
-    "DEV_LOGIN": ""
-  }
+    "DEV_LOGIN": "",
+    // Daily quotas for API-token traffic (MCP + scripts), sized for the Workers free plan.
+    // Format "calls,writes,photos,lookups" per user per day (UTC). Empty = defaults 600,150,120,60.
+    "TOKEN_DAILY_QUOTA": "",
+    // Whole site, all tokens together: "calls,lookups" per day. Empty = defaults 20000,300.
+    "TOKEN_GLOBAL_QUOTA": ""
+  },
+  // Burst limits per user (and per IP for unauthenticated MCP calls). Counted per Cloudflare
+  // location, so they are approximate. namespace_id must be unique within your account.
+  "ratelimits": [
+    { "name": "TOKEN_LIMITER", "namespace_id": "4301", "simple": { "limit": 60, "period": 60 } },
+    { "name": "WRITE_LIMITER", "namespace_id": "4302", "simple": { "limit": 15, "period": 60 } }
+  ]
   // Secrets (wrangler secret put …):
   //   TELEGRAM_CLIENT_SECRET   – from BotFather › Bot Settings › Web Login
   //   TELEGRAM_BOT_TOKEN       – the bot's token, for the group check & approval messages

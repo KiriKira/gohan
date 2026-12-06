@@ -6,10 +6,11 @@
 - **搜索 + 筛选**：输入店名 / 地区 / 类型（简体中文也能搜，例如「关西」「拉面」「东京」）；或用 📍地区 逐级下钻（関東 → 東京都 → 渋谷区，每层都能停下），每次选择后地图平滑缩放到筛选结果；🍽️类型 按食べログ 的分类（ラーメン → つけ麺…）
 - **🎲 随便**：搜索框最右边的骰子，在当前筛选结果里按评价加权随机挑一家（必吃概率最高，拉完了不会被抽到）
 - **加店**：贴 Google Maps / 食べログ 链接自动识别店名、位置，并抓取 **Google 评分** 和 **食べログ 评分**（每天自动刷新）；也可以用 Google 搜索或在地图上手动选点
-- **点评**：不打星，只有四档；可带多张图（浏览器端压缩成 WebP 并去除 EXIF/GPS 后上传）
+- **点评**：不打星，只有四档；可带多张图（浏览器端压缩成 WebP 并去除 EXIF/GPS 后上传）。评价、文字、照片都可以先空着（至少要有一样），之后随时回来补评价、改文字、增删照片
+- **店铺信息**：只有添加这家店的人和管理员能修改；管理员可以删除任何店
 - **登录**：Telegram 官方 OpenID Connect（Authorization Code + PKCE）
 - **准入**：朋友群里的人登录即通过；群外的人自动生成申请，bot 发到群里，群管理员点「✅ 通过 / ❌ 拒绝」即可（网页设置里也能审批）；白名单可以额外手动放行
-- **MCP**：每个人可以在「设置」里生成令牌，让 Claude 等 AI 助手帮你搜店 / 加店 / 写带图点评
+- **MCP**：每个人可以在「设置」里生成令牌，让 Claude 等 AI 助手帮你搜店 / 加店 / 传图 / 写点评；按 Cloudflare 免费额度做了限流
 - **Serverless**：一个 Cloudflare Worker（静态资源 + API + MCP + Cron），数据在 D1，图片在 R2
 
 ## 技术栈
@@ -49,7 +50,7 @@ npx wrangler login
    npm run db:migrate:remote
    ```
 
-   以后更新代码时也要先跑一次 `npm run db:migrate:remote`（例如 `0004_prefecture.sql` 给店铺加了都道府県字段）。
+   以后更新代码时也要先跑一次 `npm run db:migrate:remote`（例如 `0004_prefecture.sql` 给店铺加了都道府県字段，`0005_reviews_quota.sql` 让评价变成可选并加了用量表）。
 
 2. **Telegram 登录 + 群组准入**
    - 在 [@BotFather](https://t.me/BotFather) 用 `/newbot` 建一个 bot（已有的也行）。
@@ -101,7 +102,8 @@ npx wrangler login
    - 默认会部署到 `https://gohan.<你的子域>.workers.dev`。想用自己的域名，在 Cloudflare 后台 Workers → gohan → Settings → Domains & Routes 添加 Custom Domain。
    - BotFather 里登记的域名和回调地址要和实际访问的域名一致（换域名后记得改）。
    - 部署后自己登录一次，确认右上角头像能进「设置」。`ADMIN_TELEGRAM_IDS` 里填你自己的 Telegram 数字 id，才能看到站点设置和成员审批。
-   - Cron（`wrangler.jsonc` 里的 `17 19 * * *`，即日本时间每天 04:17）会自动刷新评分、补全店铺地区，无需额外配置。
+   - Cron（`wrangler.jsonc` 里的 `17 * * * *`，每小时一次）每次小批量刷新评分、补全店铺地区、清理 3 天没用上的上传图片，无需额外配置。
+   - `wrangler.jsonc` 里的 `ratelimits` 用了 `namespace_id` 4301 / 4302，它们只需要在你的 Cloudflare 账号里不重复；如果和你别的 Worker 冲突，改成别的整数即可。
 
 5. **以后更新**
 
@@ -125,6 +127,8 @@ npx wrangler login
 | `ADMIN_TELEGRAM_IDS` | 网站管理员，逗号分隔 |
 | `VIEW_MODE` | `members`（仅成员可看）或 `public`，网页里改过后以网页为准 |
 | `DEV_LOGIN` | 仅本地开发用，线上保持空 |
+| `TOKEN_DAILY_QUOTA` | 每人每天令牌额度 `调用,写入,照片,外部查询`，留空 = `600,150,120,60` |
+| `TOKEN_GLOBAL_QUOTA` | 全站每天令牌额度 `调用,外部查询`，留空 = `20000,300` |
 
 Secrets（`npx wrangler secret put <名字>`）：`TELEGRAM_CLIENT_SECRET`、`TELEGRAM_BOT_TOKEN`、`GOOGLE_MAPS_API_KEY`（可选）。
 
@@ -146,7 +150,33 @@ npm run dev
 claude mcp add --transport http gohan https://<你的域名>/mcp --header "Authorization: Bearer gohan_xxx"
 ```
 
-提供的工具：`search_places`、`get_place`、`lookup_link`、`search_google_places`、`add_place`、`update_place`、`add_review`（照片可传公开 URL 或 base64）、`whoami`。
+| 工具 | 用途 |
+| --- | --- |
+| `search_places` / `get_place` | 搜店、看店铺详情和大家的点评（`mine: true` 是你自己的帖子，`can_edit` 表示你能不能改这家店） |
+| `lookup_link` / `search_google_places` | 预览 Google / 食べログ 链接，或在 Google 上搜店 |
+| `add_place` / `update_place` | 加店；修改店铺信息（只限添加者和管理员） |
+| `upload_photos` | 拿一个 30 分钟有效的一次性上传链接，agent 用 `curl -F file=@a.jpg <链接>` 直接传本地图片，返回 `photo_ids` |
+| `add_review` | 发帖：评价、文字、照片都可选（至少一样），所以可以先只放图 |
+| `update_review` / `delete_review` | 之后补评价、改文字、加图删图；删除自己的帖子 |
+| `whoami` | 当前账号和今天的用量 |
+
+典型流程：「帮我把这家店记上，这几张图先放上去」→ `add_place` → `upload_photos` + `curl` → `add_review`（只带 `photo_ids`）；过几天「给那家拉面补个必吃，写一句汤很浓」→ `get_place` 找到 `mine` 的帖子 → `update_review`。
+
+### 限流（按 Cloudflare 免费额度设计）
+
+只限制**令牌**请求（MCP 和用令牌调用的 REST 脚本），朋友们在网页上的操作不计。
+
+| 免费额度 | 对应的设计 |
+| --- | --- |
+| Workers 每天 10 万次请求 | 全站令牌请求每天最多 2 万次，给网页留出 8 成；每人每天 600 次调用 |
+| 每次请求 10 ms CPU、50 个外部子请求 | 图片走一次性上传链接直接 `curl`，不在 JSON 里传大段 base64（base64 最多 2 张、每张约 1.5 MB）；每次最多 6 个图片 URL；MCP 请求体上限 6 MB、批量最多 10 条；Cron 每小时只刷新 4 家 |
+| D1 每天 500 万行读 / 10 万行写 | 店铺列表按数据版本缓存在 Worker 内存里，重复搜索只读 1 行；每次计量只写 1 行；令牌的“上次使用时间”最多 10 分钟写一次；每人每天最多 150 次写入 |
+| R2 每月 100 万次写、10 GB 存储 | 每人每天最多 120 张照片；3 天没用上的上传自动清理；建议 agent 先把图缩到 2000 px 左右 |
+| Google Places API 自己的计费 | 会查 Google / 食べログ 的调用每人每天 60 次、全站 300 次；建议再在 Google Cloud 控制台给 key 设每日配额 |
+
+另有每分钟的突发限制（Cloudflare Rate Limiting 绑定，按机房计数，所以只是近似值）：每人每分钟 60 次请求、15 次写入，带 `Authorization` 头的请求每个 IP 每分钟 60 次（有人拿瞎编的令牌狂刷时，超出部分在查库之前就被挡掉）。如果部署时 Cloudflare 提示不支持 `ratelimits`，删掉 `wrangler.jsonc` 里这一段即可，每日额度照常生效。
+
+超限时返回 429 和中文提示，额度在 UTC 0 点（日本时间 09:00）重置。用量可以在「设置 → MCP 接入」或 `whoami` 里看到；额度可以用上面的 `TOKEN_DAILY_QUOTA` / `TOKEN_GLOBAL_QUOTA` 调整。
 
 REST API 也接受同样的 `Authorization: Bearer` 令牌，方便写脚本。
 
@@ -164,6 +194,7 @@ worker/        Cloudflare Worker
   geocode.ts   Nominatim 反向地理编码（坐标 → 都道府県 / 市区町村）
   service.ts   店铺 / 点评 / 照片业务逻辑（REST 与 MCP 共用）
   mcp.ts       MCP（Streamable HTTP，无状态）
+  limits.ts    令牌请求的限流与每日额度
 shared/jp.ts   地区 / 都道府県 数据与地址解析（前后端共用）
 src/           前端（genres.ts 为食べログ 类型表）
 migrations/    D1 schema
@@ -173,5 +204,5 @@ migrations/    D1 schema
 
 - 「仅成员」能让被刷时每个请求都很便宜（不碰 D1/R2），但请求仍会计入 Worker 调用次数。想在 Worker 之前就挡住，请绑定自定义域名并在 Cloudflare 后台加一条 **WAF 速率限制规则**（例如对 `/api/*` 每 IP 每分钟 60 次）。前端静态文件不经过 Worker，不计次数。
 - 食べログ 没有公开 API，评分靠解析店铺页面；如果被限流或页面改版，会保留上一次的评分并在第二天重试。
-- 评分刷新是每天一次 Cron，每次刷新最旧的 25 家（6 天以内刷新过的跳过）。
-- 店铺的都道府県 / 市区町村 优先从 Google、食べログ 或地址里解析，都没有时才用 OpenStreetMap Nominatim 按坐标反查（每秒最多 1 次）。旧数据会在每天的 Cron 和首页加载时逐步自动补全。
+- 评分刷新是每小时一次 Cron，每次刷新最旧的 4 家（6 天以内刷新过的跳过），一天最多覆盖约 96 家。
+- 店铺的都道府県 / 市区町村 优先从 Google、食べログ 或地址里解析，都没有时才用 OpenStreetMap Nominatim 按坐标反查（每秒最多 1 次）。旧数据会在 Cron 和首页加载时逐步自动补全。

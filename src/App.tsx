@@ -257,6 +257,7 @@ export function App() {
           id={route.id!}
           me={me}
           canPost={canPost}
+          admin={!!access?.admin}
           version={version}
           onChanged={changed}
           toast={toast}
@@ -271,7 +272,9 @@ export function App() {
         pendingPage
       ) : (
         <ReviewComposer
+          key={route.reviewId ?? "new"}
           placeId={route.id!}
+          reviewId={route.reviewId ?? undefined}
           placeName={placeName[route.id!] ?? places?.find((p) => p.id === route.id)?.name}
           onPosted={changed}
           toast={toast}

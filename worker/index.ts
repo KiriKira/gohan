@@ -16,20 +16,32 @@ import {
   refreshPlace,
   refreshStaleRatings,
   backfillAreas,
+  cleanup,
+  createUploadTicket,
+  redeemUploadTicket,
   storePhoto,
   updatePlace,
   updateReview,
 } from "./service";
+import { burst, meter, usageToday, type Cost } from "./limits";
 import { HttpError, parseVerdict } from "./util";
 
 const app = new Hono<AppEnv>();
 
 app.onError((err, c) => {
-  if (err instanceof HttpError) return c.json({ error: err.message }, err.status as 400);
+  if (err instanceof HttpError) {
+    return c.json({ error: err.message }, err.status as 400, err.status === 429 ? { "retry-after": "60" } : undefined);
+  }
   console.error(err);
   return c.json({ error: "服务器出错了" }, 500);
 });
 
+// Token requests are throttled per IP before the token is even looked up, so a flood of
+// made-up tokens can't turn into a flood of D1 queries.
+app.use("*", async (c, next) => {
+  if (c.req.header("authorization")) await burst(c.env, `ip:${c.req.header("cf-connecting-ip") ?? "local"}`);
+  await next();
+});
 app.use("*", loadUser);
 app.route("/auth", auth);
 app.all("/mcp", mcpHandler);
@@ -53,6 +65,27 @@ app.get("/photos/*", requireViewer, async (c) => {
 
 // ---------- API ----------
 const api = new Hono<AppEnv>();
+
+/** Requests made with a personal access token (scripts) share the MCP limits. */
+function tokenCost(method: string, path: string): Cost {
+  if (path === "/api/photos" && method === "POST") return { photos: 1 };
+  if (path === "/api/resolve" || path === "/api/search" || path.endsWith("/refresh")) return { lookups: 1 };
+  if (method === "GET") return {};
+  // Adding / editing a place may fetch Google & Tabelog
+  if (/^\/api\/places(\/[^/]+)?$/.test(path) && method !== "DELETE") return { writes: 1, lookups: 1 };
+  return { writes: 1 };
+}
+
+api.use("*", async (c, next) => {
+  const user = c.get("user");
+  if (c.get("viaToken") && user) {
+    const cost = tokenCost(c.req.method, c.req.path);
+    await burst(c.env, `u:${user.id}`);
+    if (cost.writes || cost.photos) await burst(c.env, `u:${user.id}`, "write");
+    await meter(c.env, user.id, cost);
+  }
+  await next();
+});
 
 api.get("/me", async (c) => {
   const user = c.get("user");
@@ -118,11 +151,11 @@ api.post("/places", requireUser, async (c) => {
 });
 
 api.patch("/places/:id", requireUser, async (c) =>
-  c.json(await updatePlace(c.env, c.get("user")!, c.req.param("id"), await c.req.json())),
+  c.json(await updatePlace(c.env, c.get("user")!, c.req.param("id"), await c.req.json(), !!c.get("access")?.admin)),
 );
 
 api.delete("/places/:id", requireUser, async (c) => {
-  await deletePlace(c.env, c.get("user")!, c.req.param("id"));
+  await deletePlace(c.env, c.get("user")!, c.req.param("id"), !!c.get("access")?.admin);
   return c.json({ ok: true });
 });
 
@@ -137,8 +170,8 @@ api.post("/places/:id/reviews", requireUser, async (c) => {
 });
 
 api.patch("/reviews/:id", requireUser, async (c) => {
-  await updateReview(c.env, c.get("user")!, c.req.param("id"), await c.req.json());
-  return c.json({ ok: true });
+  const placeId = await updateReview(c.env, c.get("user")!, c.req.param("id"), await c.req.json());
+  return c.json({ ok: true, place: await getPlace(c.env, placeId) });
 });
 
 api.delete("/reviews/:id", requireUser, async (c) => {
@@ -177,6 +210,43 @@ api.post("/photos", requireUser, async (c) => {
   return c.json(await storePhoto(c.env, c.get("user")!, await file.arrayBuffer(), file.type, { width, height }), 201);
 });
 
+/** A one-time upload link (the MCP tool upload_photos hands these to agents). */
+api.post("/upload-links", requireUser, async (c) => {
+  const { count } = await c.req.json<{ count?: number }>().catch(() => ({ count: undefined }));
+  const t = await createUploadTicket(c.env, c.get("user")!, Number(count) || 1);
+  return c.json({ ...t, url: new URL(t.path, c.req.url).toString() }, 201);
+});
+
+/**
+ * Upload through a one-time link, no auth header needed:
+ *   curl -F file=@a.jpg -F file=@b.jpg <url>     or     curl --data-binary @a.jpg <url>
+ * Every file uses up one upload of the link and counts toward the uploader's daily photo quota.
+ */
+api.post("/upload/:secret", async (c) => {
+  const secret = c.req.param("secret");
+  const type = c.req.header("content-type") ?? "";
+  const files: { data: ArrayBuffer; type: string }[] = [];
+  if (type.startsWith("multipart/form-data")) {
+    const form = await c.req.formData();
+    for (const f of form.getAll("file").slice(0, 10)) {
+      if (typeof f !== "string") files.push({ data: await f.arrayBuffer(), type: f.type });
+    }
+  } else {
+    files.push({ data: await c.req.arrayBuffer(), type });
+  }
+  if (!files.length || !files[0].data.byteLength) throw new HttpError(400, "没有收到文件：用 -F file=@照片.jpg");
+  const out: { id: string; url: string }[] = [];
+  for (const f of files) {
+    const user = await redeemUploadTicket(c.env, secret);
+    await burst(c.env, `u:${user.id}`, "write");
+    await meter(c.env, user.id, { photos: 1 });
+    out.push(await storePhoto(c.env, user, f.data, f.type));
+  }
+  return c.json({ photo_ids: out.map((p) => p.id), photos: out }, 201);
+});
+
+api.get("/usage", requireUser, async (c) => c.json(await usageToday(c.env, c.get("user")!.id)));
+
 // Personal access tokens for MCP
 api.get("/tokens", requireUser, async (c) => {
   const { results } = await c.env.DB.prepare(
@@ -202,7 +272,10 @@ app.all("/api/*", (c) => c.json({ error: "Not found" }, 404));
 
 export default {
   fetch: app.fetch,
+  // Hourly, in small batches: the free plan allows 50 external fetches and 10 ms CPU per run
   async scheduled(_event, env, ctx) {
-    ctx.waitUntil(Promise.all([refreshStaleRatings(env), backfillAreas(env, 20)]));
+    ctx.waitUntil(
+      Promise.all([refreshStaleRatings(env, 4), backfillAreas(env, 3), cleanup(env)]).catch((e) => console.error("cron", e)),
+    );
   },
 } satisfies ExportedHandler<Env>;

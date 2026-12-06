@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-/** Tiny history router: "/", "/p/:id", "/p/:id/review", "/add", "/settings" */
+/** Tiny history router: "/", "/p/:id", "/p/:id/review", "/p/:id/review/:reviewId", "/add", "/settings" */
 export function usePath() {
   const [path, setPath] = useState(location.pathname);
   useEffect(() => {
@@ -29,9 +29,9 @@ export function navigate(to: string, replace = false) {
 }
 
 export function parsePath(path: string) {
-  const m = path.match(/^\/p\/([\w-]+)(\/review)?\/?$/);
-  if (m) return { view: m[2] ? ("review" as const) : ("place" as const), id: m[1] };
-  if (path.startsWith("/add")) return { view: "add" as const, id: null };
-  if (path.startsWith("/settings")) return { view: "settings" as const, id: null };
-  return { view: "home" as const, id: null };
+  const m = path.match(/^\/p\/([\w-]+)(\/review(?:\/([\w-]+))?)?\/?$/);
+  if (m) return { view: m[2] ? ("review" as const) : ("place" as const), id: m[1], reviewId: m[3] ?? null };
+  if (path.startsWith("/add")) return { view: "add" as const, id: null, reviewId: null };
+  if (path.startsWith("/settings")) return { view: "settings" as const, id: null, reviewId: null };
+  return { view: "home" as const, id: null, reviewId: null };
 }

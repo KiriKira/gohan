@@ -1987,3 +1987,42 @@ textarea.body {
   color: var(--accent);
   margin-left: 2px;
 }
+
+/* ---------- review editing ---------- */
+.review-actions {
+  display: flex;
+  gap: 14px;
+}
+.row-end .grow-left {
+  margin-right: auto;
+  align-self: center;
+}
+.q-hint {
+  margin-left: 8px;
+  font-family: var(--font);
+  font-size: 12px;
+  font-weight: 400;
+}
+.usage {
+  margin: 12px 0 14px;
+}
+.usage-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px 16px;
+  margin-top: 8px;
+}
+.usage-bar {
+  height: 5px;
+  border-radius: 99px;
+  background: var(--line);
+  overflow: hidden;
+  margin-bottom: 4px;
+}
+.usage-bar span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width 0.6s var(--ease);
+}

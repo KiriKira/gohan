@@ -43,7 +43,8 @@ export interface Photo {
 
 export interface Review {
   id: string;
-  verdict: Verdict;
+  /** null: a photo-only post, the verdict comes later */
+  verdict: Verdict | null;
   body: string;
   created_at: number;
   updated_at: number;
@@ -87,6 +88,13 @@ export interface Candidate {
   google_url?: string;
   google_rating: number | null;
   google_count: number | null;
+}
+
+export interface Usage {
+  day: string;
+  resets_at: string;
+  used: { calls: number; writes: number; photos: number; lookups: number };
+  limit: { calls: number; writes: number; photos: number; lookups: number };
 }
 
 export interface Access {
@@ -158,9 +166,11 @@ export const api = {
       "GET",
       `/api/search?q=${encodeURIComponent(q)}${near ? `&lat=${near.lat}&lng=${near.lng}` : ""}`,
     ),
-  review: (placeId: string, body: { verdict: Verdict; body: string; photo_ids: string[] }) =>
+  review: (placeId: string, body: { verdict: Verdict | null; body: string; photo_ids: string[] }) =>
     req<{ id: string; place: PlaceDetail }>("POST", `/api/places/${placeId}/reviews`, body),
-  updateReview: (id: string, body: { verdict?: Verdict; body?: string }) => req("PATCH", `/api/reviews/${id}`, body),
+  updateReview: (id: string, body: { verdict?: Verdict | null; body?: string; photo_ids?: string[] }) =>
+    req<{ ok: true; place: PlaceDetail }>("PATCH", `/api/reviews/${id}`, body),
+  usage: () => req<Usage>("GET", "/api/usage"),
   deleteReview: (id: string) => req("DELETE", `/api/reviews/${id}`),
   uploadPhoto: (form: FormData) => req<{ id: string; url: string }>("POST", "/api/photos", form),
   tokens: () =>

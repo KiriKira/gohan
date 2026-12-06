@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, timeAgo, type Access, type User } from "../api";
+import { api, timeAgo, type Access, type Usage, type User } from "../api";
 import { navigate } from "../router";
 import { Avatar } from "./Ratings";
 import { AccessBadge, Members, PendingNotice, SiteSettings } from "./Access";
@@ -49,9 +49,11 @@ function McpTokens({ toast }: { toast(m: string): void }) {
   const [tokens, setTokens] = useState<Token[]>([]);
   const [fresh, setFresh] = useState<string | null>(null);
   const [name, setName] = useState("");
+  const [usage, setUsage] = useState<Usage | null>(null);
   const load = () => api.tokens().then((r) => setTokens(r.tokens));
   useEffect(() => {
     load();
+    api.usage().then(setUsage, () => {});
   }, []);
 
   const endpoint = `${location.origin}/mcp`;
@@ -72,8 +74,33 @@ function McpTokens({ toast }: { toast(m: string): void }) {
       <section>
         <h3>MCP 接入</h3>
         <p className="muted small">
-          生成一个令牌，就可以让 Claude 等 AI 助手帮你搜店、加店、写点评（包括带图）。令牌等同于你的账号，别外传。
+          生成一个令牌，就可以让 Claude 等 AI 助手帮你搜店、加店、传图、写点评。令牌等同于你的账号，别外传。
         </p>
+        {usage && (
+          <div className="usage">
+            <div className="small muted">今天的用量（每天 09:00 JST 重置；网页上的操作不计）</div>
+            <div className="usage-grid">
+              {(
+                [
+                  ["calls", "调用"],
+                  ["writes", "写入"],
+                  ["photos", "照片"],
+                  ["lookups", "评分查询"],
+                ] as const
+              ).map(([k, label]) => (
+                <div key={k} className="usage-item">
+                  <div className="usage-bar">
+                    <span style={{ width: `${Math.min(100, (usage.used[k] / usage.limit[k]) * 100)}%` }} />
+                  </div>
+                  <div className="small">
+                    {label} <b>{usage.used[k]}</b>
+                    <span className="muted"> / {usage.limit[k]}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
         <form
           className="token-new"
           onSubmit={async (e) => {

@@ -22,6 +22,14 @@ export interface Env {
   DEV_LOGIN?: string;
   /** Default view mode until an admin changes it in the UI: "members" (default) or "public" */
   VIEW_MODE?: string;
+  /** "calls,writes,photos,lookups" per user per day for token traffic */
+  TOKEN_DAILY_QUOTA?: string;
+  /** "calls,lookups" per day for all token traffic together */
+  TOKEN_GLOBAL_QUOTA?: string;
+  /** Burst limiter for token traffic (any call) */
+  TOKEN_LIMITER?: RateLimit;
+  /** Burst limiter for writes and photo uploads */
+  WRITE_LIMITER?: RateLimit;
 }
 
 export interface User {
@@ -37,4 +45,8 @@ export interface Access {
   admin: boolean;
 }
 
-export type AppEnv = { Bindings: Env; Variables: { user: User | null; access: Access | null } };
+export type AppEnv = {
+  Bindings: Env;
+  /** viaToken: authenticated with a personal access token (MCP / scripts) rather than the web session */
+  Variables: { user: User | null; access: Access | null; viaToken: boolean };
+};

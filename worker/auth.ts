@@ -227,15 +227,18 @@ auth.post("/logout", async (c) => {
 export const loadUser: MiddlewareHandler<AppEnv> = async (c, next) => {
   c.set("user", null);
   c.set("access", null);
-  let row: (UserAccessRow & { token_id?: string }) | null = null;
+  c.set("viaToken", false);
+  let row: (UserAccessRow & { token_id?: string; token_used_at?: number | null }) | null = null;
   const header = c.req.header("authorization");
   if (header?.toLowerCase().startsWith("bearer ")) {
     row = await c.env.DB.prepare(
-      `SELECT ${USER_COLUMNS}, t.id AS token_id FROM api_tokens t JOIN users u ON u.id = t.user_id WHERE t.token_hash = ?1`,
+      `SELECT ${USER_COLUMNS}, t.id AS token_id, t.last_used_at AS token_used_at FROM api_tokens t JOIN users u ON u.id = t.user_id WHERE t.token_hash = ?1`,
     )
       .bind(await sha256(header.slice(7).trim()))
       .first();
-    if (row?.token_id) {
+    if (row?.token_id) c.set("viaToken", true);
+    // Only touch last_used_at every 10 minutes: one D1 write per MCP call adds up on the free plan
+    if (row?.token_id && (row.token_used_at ?? 0) < now() - 600) {
       c.executionCtx.waitUntil(
         c.env.DB.prepare("UPDATE api_tokens SET last_used_at = ?1 WHERE id = ?2").bind(now(), row.token_id).run(),
       );
