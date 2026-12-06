@@ -11,7 +11,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "db:migrate:local": "wrangler d1 migrations apply gohan --local",
     "db:migrate:remote": "wrangler d1 migrations apply gohan --remote",
-    "deploy": "vite build && wrangler deploy",
+    "deploy": "vite build && wrangler d1 migrations apply gohan --remote && wrangler deploy",
+    "deploy:ci": "wrangler d1 migrations apply gohan --remote && wrangler deploy",
     "cf-typegen": "wrangler types worker/env.d.ts --env-interface Env"
   },
   "dependencies": {
