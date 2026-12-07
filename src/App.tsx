@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, loginUrl, type Access, type PlaceDetail, type PlaceSummary, type User } from "./api";
-import { MapView, type MapApi } from "./MapView";
+import { MapView, type MapApi, type ViewBounds } from "./MapView";
 import { navigate, parsePath, usePath } from "./router";
 import { VERDICT_META, NO_VERDICT } from "./verdict";
-import { applyFilters, pickRandom, type Filters } from "./filtering";
+import { applyFilters, inBounds, pickRandom, sortPlaces, type Filters, type SortMode } from "./filtering";
 import { TopBar } from "./components/TopBar";
 import { PlaceList } from "./components/PlaceList";
 import { PlacePanel } from "./components/PlacePanel";
@@ -113,6 +113,31 @@ export function App() {
   }, []);
 
   const filtered = useMemo(() => (places ? applyFilters(places, filters) : []), [places, filters]);
+
+  // Home list: 安利榜 (best rated first, the default) or 最新; optionally only what the map shows
+  const [sort, setSortState] = useState<SortMode>(() => (localStorage.getItem("gohan.sort") === "recent" ? "recent" : "top"));
+  const setSort = (s: SortMode) => {
+    setSortState(s);
+    localStorage.setItem("gohan.sort", s);
+  };
+  const [inView, setInView] = useState(false);
+  const viewRef = useRef<ViewBounds | null>(null);
+  const [view, setView] = useState<ViewBounds | null>(null);
+  const inViewRef = useRef(inView);
+  inViewRef.current = inView;
+  // The map reports where it rests every time; React only re-renders for it while the toggle is on
+  const onMapView = useCallback((b: ViewBounds) => {
+    viewRef.current = b;
+    if (inViewRef.current) setView(b);
+  }, []);
+  const toggleInView = () => {
+    if (!inView) setView(viewRef.current);
+    setInView(!inView);
+  };
+  const listed = useMemo(
+    () => sortPlaces(inView && view ? filtered.filter((p) => inBounds(p, view)) : filtered, sort),
+    [filtered, inView, view, sort],
+  );
 
   const setFilters = useCallback((patch: Partial<Filters>) => {
     setFiltersState((f) => ({ ...f, ...patch }));
@@ -311,9 +336,13 @@ export function App() {
         <>
           {pendingNotice}
           <PlaceList
-            places={filtered}
+            places={listed}
             total={places.length}
-            filtered={!!(filters.query || filters.verdict || filters.area || filters.genre)}
+            filtered={!!(filters.query || filters.verdict || filters.area || filters.genre) || inView}
+            sort={sort}
+            onSort={setSort}
+            inView={inView}
+            onInView={toggleInView}
           />
         </>
       ) : (
@@ -335,6 +364,7 @@ export function App() {
         onSelect={select}
         padding={padding}
         onReady={(m) => (mapApi.current = m)}
+        onView={onMapView}
       />
 
       <TopBar

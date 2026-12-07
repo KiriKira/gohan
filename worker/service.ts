@@ -391,7 +391,7 @@ export async function refreshStaleRatings(env: Env, batch = 4) {
 export const MAX_PHOTO_BYTES = 12 * 1024 * 1024;
 /** Agent / script uploads arrive as they are (nothing re-encodes them on the server): keep them small. */
 export const MAX_AGENT_PHOTO_BYTES = 2 * 1024 * 1024;
-const TOO_BIG_AGENT = "图片太大了（上限 2MB）：请先把长边缩到 2000px 左右再传（如 sips -Z 2000 或 magick -resize 2000x2000>）";
+const TOO_BIG_AGENT = "图片太大了（上限 2MB）：请先把长边缩到 2000px 左右并转成 AVIF 再传（如 magick a.jpg -resize '2000x2000>' -quality 60 a.avif）";
 
 export function checkSize(bytes: number, agent: boolean) {
   if (agent && bytes > MAX_AGENT_PHOTO_BYTES) throw new HttpError(413, TOO_BIG_AGENT);

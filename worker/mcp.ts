@@ -113,7 +113,9 @@ const TOOLS = [
     description:
       "Get a one-time upload link for photos (valid 30 minutes). Upload local image files with curl, then pass the returned photo_ids to add_review / update_review:\n" +
       "  curl -F file=@a.jpg -F file=@b.jpg '<upload_url>'\n" +
-      "The response is JSON with photo_ids. JPEG/PNG/WebP/AVIF/HEIC, at most 2 MB each (nothing is re-compressed on the server): downscale photos to about 2000 px on the long edge first, e.g. `sips -Z 2000 a.jpg` (macOS) or `magick a.jpg -resize '2000x2000>' -quality 85 a.jpg`.",
+      "The response is JSON with photo_ids. At most 2 MB each, stored as sent (nothing is re-compressed on the server). " +
+      "Preferred: AVIF, about 2000 px on the long edge, e.g. `magick a.jpg -resize '2000x2000>' -quality 60 a.avif` (also converts HEIC) " +
+      "or `avifenc -q 60 a.jpg a.avif` after resizing; that is usually a few hundred KB. JPEG / PNG / WebP / AVIF are accepted.",
     inputSchema: {
       type: "object",
       properties: { count: { type: "integer", minimum: 1, maximum: MAX_REVIEW_PHOTOS, description: "How many files you will upload" } },
@@ -125,7 +127,7 @@ const TOOLS = [
     description:
       "Post to a place. Everything is optional except it can't be empty: you can post only photos now and add the verdict / comment later with update_review. " +
       "verdict is one of 必吃 (must eat), 可吃 (fine), 果腹 (just fills you up), 拉完了 (terrible) — only set it when the user said what they thought. " +
-      "Photos: photo_ids from upload_photos (best), or public image URLs, or small base64 images (max 6 per call, under 1.5 MB each, and the whole request under 6 MB). Every photo must be 2 MB or less: downscale to about 2000 px first.",
+      "Photos: photo_ids from upload_photos (best), or public image URLs, or small base64 images (max 6 per call, under 1.5 MB each, and the whole request under 6 MB). Every photo must be 2 MB or less: preferably AVIF, about 2000 px on the long edge (see upload_photos).",
     inputSchema: {
       type: "object",
       properties: {
@@ -141,7 +143,7 @@ const TOOLS = [
             type: "object",
             properties: {
               data: { type: "string", description: "base64 encoded image bytes" },
-              mime_type: { type: "string", description: "image/jpeg, image/png, image/webp…" },
+              mime_type: { type: "string", description: "image/avif (preferred), image/webp, image/jpeg or image/png" },
             },
             required: ["data", "mime_type"],
           },

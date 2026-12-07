@@ -151,3 +151,39 @@ export function pickRandom(pool: PlaceSummary[], avoid?: string | null) {
   }
   return cands[cands.length - 1];
 }
+
+/* ---------- list order ---------- */
+
+export type SortMode = "top" | "recent";
+
+/**
+ * 安利榜 score: the friends' average verdict (必吃 3 … 拉完了 0), pulled towards "so-so" (1.5)
+ * by one imaginary vote, so three 必吃 outrank a single one. Places nobody has rated yet
+ * score -1 and sink to the bottom; ties go to more votes, then Tabelog, then Google.
+ */
+function score(p: PlaceSummary) {
+  const c = p.counts;
+  const n = c.must + c.ok + c.filler + c.bad;
+  return n ? (3 * c.must + 2 * c.ok + c.filler + 1.5) / (n + 1) : -1;
+}
+
+export function sortPlaces(places: PlaceSummary[], mode: SortMode): PlaceSummary[] {
+  if (mode === "recent") return [...places].sort((a, b) => b.last_activity - a.last_activity);
+  const keyed = places.map((p) => {
+    const c = p.counts;
+    return { p, s: score(p), n: c.must + c.ok + c.filler + c.bad };
+  });
+  keyed.sort(
+    (a, b) =>
+      b.s - a.s ||
+      b.n - a.n ||
+      (b.p.tabelog_rating ?? 0) - (a.p.tabelog_rating ?? 0) ||
+      (b.p.google_rating ?? 0) - (a.p.google_rating ?? 0) ||
+      b.p.last_activity - a.p.last_activity,
+  );
+  return keyed.map((k) => k.p);
+}
+
+export function inBounds(p: { lat: number; lng: number }, b: { w: number; s: number; e: number; n: number }) {
+  return p.lat >= b.s && p.lat <= b.n && p.lng >= b.w && p.lng <= b.e;
+}
