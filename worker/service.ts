@@ -387,7 +387,16 @@ export async function refreshStaleRatings(env: Env, batch = 4) {
 
 // ---------- reviews & photos ----------
 
+/** Website uploads: already downscaled and AVIF-encoded in the browser, this only guards the fallback. */
 export const MAX_PHOTO_BYTES = 12 * 1024 * 1024;
+/** Agent / script uploads arrive as they are (nothing re-encodes them on the server): keep them small. */
+export const MAX_AGENT_PHOTO_BYTES = 2 * 1024 * 1024;
+const TOO_BIG_AGENT = "图片太大了（上限 2MB）：请先把长边缩到 2000px 左右再传（如 sips -Z 2000 或 magick -resize 2000x2000>）";
+
+export function checkSize(bytes: number, agent: boolean) {
+  if (agent && bytes > MAX_AGENT_PHOTO_BYTES) throw new HttpError(413, TOO_BIG_AGENT);
+  if (bytes > MAX_PHOTO_BYTES) throw new HttpError(413, "图片太大了（上限 12MB）");
+}
 export const MAX_REVIEW_PHOTOS = 20;
 const IMAGE_EXT: Record<string, string> = {
   "image/jpeg": "jpg",
@@ -420,8 +429,10 @@ export async function storePhoto(
   data: ArrayBuffer,
   contentType: string,
   dims?: { width?: number; height?: number },
+  /** Uploaded by an agent or script (MCP, upload link, access token): the lower size limit applies */
+  agent = false,
 ) {
-  if (data.byteLength > MAX_PHOTO_BYTES) throw new HttpError(413, "图片太大了（上限 12MB）");
+  checkSize(data.byteLength, agent);
   const declared = contentType.split(";")[0].trim().toLowerCase();
   const type = sniffImage(data) ?? (IMAGE_EXT[declared] ? declared : null);
   if (!type) throw new HttpError(415, "不是支持的图片格式（JPEG / PNG / WebP / AVIF / GIF / HEIC）");
@@ -434,14 +445,15 @@ export async function storePhoto(
   return { id, url: `/photos/${key}` };
 }
 
+/** Only agents add photos by URL. */
 export async function storePhotoFromUrl(env: Env, user: User, url: string) {
   const u = new URL(url);
   if (u.protocol !== "https:" && u.protocol !== "http:") throw new HttpError(400, "图片链接必须是 http(s)");
   const res = await fetch(u, { headers: { "user-agent": "gohan-bot/1.0" } });
   if (!res.ok) throw new HttpError(400, `图片下载失败：${res.status}`);
   const len = Number(res.headers.get("content-length") ?? 0);
-  if (len > MAX_PHOTO_BYTES) throw new HttpError(413, "图片太大了（上限 12MB）");
-  return storePhoto(env, user, await res.arrayBuffer(), res.headers.get("content-type") ?? "");
+  if (len) checkSize(len, true);
+  return storePhoto(env, user, await res.arrayBuffer(), res.headers.get("content-type") ?? "", undefined, true);
 }
 
 export function decodeBase64(s: string): ArrayBuffer {
