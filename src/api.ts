@@ -1,3 +1,4 @@
+import type { EncodeRequest, EncodeResponse } from "./avif.worker";
 import type { Verdict } from "./verdict";
 import { lang, locale, t } from "./i18n";
 
@@ -201,24 +202,67 @@ export function loginUrl() {
   return `/auth/login?next=${encodeURIComponent(location.pathname + location.search)}`;
 }
 
-/** Downscale + re-encode on device: fast uploads, EXIF (incl. GPS) stripped. */
+/* Photos are re-encoded on the device before upload: AVIF (libavif in a worker), WebP if that
+   fails. Downscaled to 2048 px; EXIF (incl. GPS) is stripped by the re-encode. */
+let encoder: Worker | null = null;
+let encodeSeq = 0;
+const pending = new Map<number, (r: EncodeResponse) => void>();
+
+function avif(file: File, maxEdge: number): Promise<{ blob: Blob; width: number; height: number }> {
+  if (!encoder) {
+    encoder = new Worker(new URL("./avif.worker.ts", import.meta.url), { type: "module" });
+    encoder.onmessage = (e: MessageEvent<EncodeResponse>) => {
+      pending.get(e.data.id)?.(e.data);
+      pending.delete(e.data.id);
+    };
+    encoder.onerror = () => {
+      for (const done of pending.values()) done({ id: -1, error: "worker failed" });
+      pending.clear();
+      encoder = null;
+    };
+  }
+  const w = encoder;
+  const id = ++encodeSeq;
+  return new Promise((resolve, reject) => {
+    // Photos are encoded one after another: allow for the ones queued ahead of this one
+    const timer = setTimeout(() => {
+      pending.delete(id);
+      reject(new Error("AVIF encoding timed out"));
+    }, 45_000 + 30_000 * pending.size);
+    pending.set(id, (r) => {
+      clearTimeout(timer);
+      if ("error" in r) reject(new Error(r.error));
+      else resolve(r);
+    });
+    w.postMessage({ id, file, maxEdge } satisfies EncodeRequest);
+  });
+}
+
+async function webp(file: File, maxEdge: number): Promise<{ blob: Blob; width: number; height: number } | null> {
+  const bmp = await createImageBitmap(file, { imageOrientation: "from-image" });
+  const scale = Math.min(1, maxEdge / Math.max(bmp.width, bmp.height));
+  const width = Math.round(bmp.width * scale);
+  const height = Math.round(bmp.height * scale);
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  canvas.getContext("2d")!.drawImage(bmp, 0, 0, width, height);
+  bmp.close();
+  const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, "image/webp", 0.8));
+  return blob && blob.type === "image/webp" ? { blob, width, height } : null;
+}
+
 export async function compressImage(file: File, maxEdge = 2048): Promise<{ blob: Blob; width: number; height: number }> {
   try {
-    const bmp = await createImageBitmap(file, { imageOrientation: "from-image" });
-    const scale = Math.min(1, maxEdge / Math.max(bmp.width, bmp.height));
-    const width = Math.round(bmp.width * scale);
-    const height = Math.round(bmp.height * scale);
-    const canvas = document.createElement("canvas");
-    canvas.width = width;
-    canvas.height = height;
-    canvas.getContext("2d")!.drawImage(bmp, 0, 0, width, height);
-    bmp.close();
-    const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, "image/webp", 0.84));
-    if (blob && blob.type === "image/webp") return { blob, width, height };
-    const jpeg = await new Promise<Blob | null>((r) => canvas.toBlob(r, "image/jpeg", 0.86));
-    if (jpeg) return { blob: jpeg, width, height };
+    return await avif(file, maxEdge);
+  } catch (e) {
+    console.warn("avif", e);
+  }
+  try {
+    const w = await webp(file, maxEdge);
+    if (w) return w;
   } catch {
-    /* fall through: upload original */
+    /* fall through: upload the original */
   }
   return { blob: file, width: 0, height: 0 };
 }

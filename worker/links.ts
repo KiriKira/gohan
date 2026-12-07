@@ -357,7 +357,11 @@ export interface TabelogData {
 export function tabelogImage(url: string | undefined | null): string | undefined {
   if (!url) return undefined;
   const u = decodeEntities(url).trim();
-  return /^https:\/\/tblg\.k-img\.com\/restaurant\/images\/[\w./-]+\.(?:jpe?g|png|webp)$/i.test(u) ? u : undefined;
+  // e.g. …/restaurant/images/Rvw/199281/640x640_rect_<hash>.jpg, or the og:image form
+  // …/resize/640x640c/restaurant/images/Rvw/199281/<hash>.jpg?token=…&api=v2
+  return /^https:\/\/tblg\.k-img\.com\/(?:resize\/\w+\/)?restaurant\/images\/[\w./-]+\.(?:jpe?g|png|webp)(?:\?[\w=&%.-]*)?$/i.test(u)
+    ? u
+    : undefined;
 }
 
 function decodeEntities(s: string) {
@@ -397,6 +401,7 @@ export function parseTabelogHtml(html: string): TabelogData {
         if (r > 0) out.rating = r;
         const n = Number(ld.aggregateRating?.ratingCount ?? ld.aggregateRating?.reviewCount);
         if (n > 0) out.count = n;
+        out.image ??= tabelogImage([ld.image].flat().find((x) => typeof x === "string"));
       }
     }
   }
@@ -414,7 +419,7 @@ export function parseTabelogHtml(html: string): TabelogData {
   } else {
     out.name = decodeEntities(out.name);
   }
-  out.image = tabelogImage(html.match(/<meta property="og:image" content="([^"]+)"/)?.[1]);
+  out.image ??= tabelogImage(html.match(/<meta property="og:image" content="([^"]+)"/)?.[1]);
   if (out.address) {
     const parsed = parseJpAddress(out.address);
     out.prefecture = parsed.prefecture;
@@ -552,15 +557,16 @@ async function tabelogHtml(env: Env, url: string, cron = false): Promise<string 
 
 const TABELOG_TTL = 6 * 3600;
 
+// Cache keys are versioned: "tabelog2" entries carry the shop photo, older ones did not
 export async function fetchTabelog(env: Env, url: string, opts: { cron?: boolean } = {}): Promise<TabelogData | null> {
-  const cached = await cacheGet<TabelogData & { lite?: boolean }>(`tabelog:${url}`);
+  const cached = await cacheGet<TabelogData & { lite?: boolean }>(`tabelog2:${url}`);
   if (cached && !cached.lite) return cached;
   const html = await tabelogHtml(env, url, opts.cron);
   if (!html) return cached; // a search-result snapshot is better than nothing
   const t = parseTabelogHtml(html);
   // A captcha / error page parses to nothing: treat it as a failure, not as "no rating"
   if (!t.name && t.rating === null) return cached;
-  await cachePut(`tabelog:${url}`, t, TABELOG_TTL);
+  await cachePut(`tabelog2:${url}`, t, TABELOG_TTL);
   return t;
 }
 
@@ -645,7 +651,7 @@ export function pickTabelog(
 }
 
 export async function searchTabelog(env: Env, name: string): Promise<TabelogCandidate[] | null> {
-  const key = `tabelog-search:${normName(name)}`;
+  const key = `tabelog-search2:${normName(name)}`;
   const cached = await cacheGet<TabelogCandidate[]>(key);
   if (cached) return cached;
   const kw = encodeURIComponent(name.normalize("NFKC").trim());
@@ -656,7 +662,7 @@ export async function searchTabelog(env: Env, name: string): Promise<TabelogCand
   // The list already has rating and count: picking one later needs no second page load
   for (const c of list) {
     await cachePut(
-      `tabelog:${c.tabelog_url}`,
+      `tabelog2:${c.tabelog_url}`,
       { name: c.name, genre: c.genre, rating: c.tabelog_rating, count: c.tabelog_count, image: c.image, lite: true },
       TABELOG_TTL,
     );
