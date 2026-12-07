@@ -113,7 +113,7 @@ const TOOLS = [
     description:
       "Get a one-time upload link for photos (valid 30 minutes). Upload local image files with curl, then pass the returned photo_ids to add_review / update_review:\n" +
       "  curl -F file=@a.jpg -F file=@b.jpg '<upload_url>'\n" +
-      "The response is JSON with photo_ids. JPEG/PNG/WebP/AVIF/HEIC up to 12 MB each; please downscale big photos to about 2000 px first if you can (e.g. `sips -Z 2000` or `magick -resize 2000x2000>`), storage is limited.",
+      "The response is JSON with photo_ids. JPEG/PNG/WebP/AVIF/HEIC, at most 2 MB each (nothing is re-compressed on the server): downscale photos to about 2000 px on the long edge first, e.g. `sips -Z 2000 a.jpg` (macOS) or `magick a.jpg -resize '2000x2000>' -quality 85 a.jpg`.",
     inputSchema: {
       type: "object",
       properties: { count: { type: "integer", minimum: 1, maximum: MAX_REVIEW_PHOTOS, description: "How many files you will upload" } },
@@ -125,7 +125,7 @@ const TOOLS = [
     description:
       "Post to a place. Everything is optional except it can't be empty: you can post only photos now and add the verdict / comment later with update_review. " +
       "verdict is one of 必吃 (must eat), 可吃 (fine), 果腹 (just fills you up), 拉完了 (terrible) — only set it when the user said what they thought. " +
-      "Photos: photo_ids from upload_photos (best), or public image URLs, or small base64 images (max 2, under 1.5 MB each).",
+      "Photos: photo_ids from upload_photos (best), or public image URLs, or small base64 images (max 2, under 1.5 MB each). Every photo must be 2 MB or less: downscale to about 2000 px first.",
     inputSchema: {
       type: "object",
       properties: {
@@ -260,7 +260,7 @@ async function photosFromArgs(env: Env, user: User, urls: unknown[], b64: unknow
   for (const ph of b64 as any[]) {
     const data = String(ph?.data ?? "");
     if (data.length > MAX_B64_CHARS) throw new HttpError(413, "base64 图片太大了，请用 upload_photos 上传");
-    ids.push((await storePhoto(env, user, decodeBase64(data), String(ph?.mime_type ?? ""))).id);
+    ids.push((await storePhoto(env, user, decodeBase64(data), String(ph?.mime_type ?? ""), undefined, true)).id);
   }
   return ids;
 }

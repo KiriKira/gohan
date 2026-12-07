@@ -20,6 +20,7 @@ import {
   createUploadTicket,
   redeemUploadTicket,
   storePhoto,
+  checkSize,
   updatePlace,
   updateReview,
 } from "./service";
@@ -225,7 +226,8 @@ api.post("/photos", requireUser, async (c) => {
   if (!file || typeof file === "string") throw new HttpError(400, "缺少文件");
   const width = Number(form.get("width")) || undefined;
   const height = Number(form.get("height")) || undefined;
-  return c.json(await storePhoto(c.env, c.get("user")!, await file.arrayBuffer(), file.type, { width, height }), 201);
+  const viaToken = !!c.get("viaToken");
+  return c.json(await storePhoto(c.env, c.get("user")!, await file.arrayBuffer(), file.type, { width, height }, viaToken), 201);
 });
 
 /** A one-time upload link (the MCP tool upload_photos hands these to agents). */
@@ -254,11 +256,13 @@ api.post("/upload/:secret", async (c) => {
   }
   if (!files.length || !files[0].data.byteLength) throw new HttpError(400, "没有收到文件：用 -F file=@照片.jpg");
   const out: { id: string; url: string }[] = [];
+  // Reject oversized files before they use up the link or the daily quota
+  for (const f of files) checkSize(f.data.byteLength, true);
   for (const f of files) {
     const user = await redeemUploadTicket(c.env, secret);
     await burst(c.env, `u:${user.id}`, "write");
     await meter(c.env, user.id, { photos: 1 });
-    out.push(await storePhoto(c.env, user, f.data, f.type));
+    out.push(await storePhoto(c.env, user, f.data, f.type, undefined, true));
   }
   return c.json({ photo_ids: out.map((p) => p.id), photos: out }, 201);
 });
