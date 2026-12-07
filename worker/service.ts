@@ -1,5 +1,5 @@
 import type { Env, User } from "./env";
-import { classifyLink, distanceM, freshRatings, resolveLinks, type LinkInfo } from "./links";
+import { classifyLink, distanceM, extractUrl, freshRatings, resolveLinks, type LinkInfo } from "./links";
 import { HttpError, newId, now, parseVerdict, randomToken, sha256, type Verdict } from "./util";
 import { PREFECTURES, normalizeCity, normalizeText, parseJpAddress, regionOf } from "../shared/jp";
 import { reverseGeocode } from "./geocode";
@@ -210,8 +210,8 @@ async function findDuplicate(env: Env, info: { google_place_id?: string; tabelog
 
 /** Creates a place (resolving links for ratings). Returns the existing one when it's a duplicate. */
 export async function createPlace(env: Env, user: User, input: PlaceInput) {
-  const google_url = clean(input.google_url, 2000);
-  const tabelog_url = clean(input.tabelog_url, 2000);
+  const google_url = extractUrl(clean(input.google_url, 2000));
+  const tabelog_url = extractUrl(clean(input.tabelog_url, 2000));
   const google_place_id = clean(input.google_place_id, 300);
   checkLinks(google_url, tabelog_url);
   const info: LinkInfo =
@@ -305,8 +305,8 @@ export async function updatePlace(env: Env, user: User, id: string, input: Place
     set("lat", input.lat);
     set("lng", input.lng);
   }
-  const g = input.google_url !== undefined ? clean(input.google_url, 2000) ?? null : undefined;
-  const t = input.tabelog_url !== undefined ? clean(input.tabelog_url, 2000) ?? null : undefined;
+  const g = input.google_url !== undefined ? extractUrl(clean(input.google_url, 2000)) ?? null : undefined;
+  const t = input.tabelog_url !== undefined ? extractUrl(clean(input.tabelog_url, 2000)) ?? null : undefined;
   checkLinks(g, t);
   if ((g !== undefined && g !== cur.google_url) || (t !== undefined && t !== cur.tabelog_url)) {
     const info = await resolveLinks(
@@ -315,8 +315,9 @@ export async function updatePlace(env: Env, user: User, id: string, input: Place
         google_url: g !== undefined && g !== cur.google_url ? g : null,
         tabelog_url: t !== undefined && t !== cur.tabelog_url ? t : null,
       },
-      // Editing links is explicit: don't attach a Tabelog page the editor didn't ask for
-      { autoTabelog: false },
+      // Editing links is explicit: don't attach a Tabelog page the editor didn't ask for, and
+      // only look for the Google match when the place has no Google link yet
+      { autoTabelog: false, findGoogle: !cur.google_place_id },
     );
     if (g !== undefined && g !== cur.google_url) {
       set("google_url", g ? info.google_url ?? g : null);
