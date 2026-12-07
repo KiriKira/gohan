@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import type { AppEnv, Env } from "./env";
 import { auth, createApiToken, loadUser, requireAdmin, requireUser } from "./auth";
-import { decide, isOpenMode, listMembers, submitRequest, type Decision } from "./access";
+import { decide, evaluateAccess, isOpenMode, listMembers, loadAccessRow, submitRequest, type Decision } from "./access";
 import { telegramWebhook } from "./webhook";
 import { getViewMode, requireViewer, setViewMode } from "./settings";
 import { mcpHandler } from "./mcp";
@@ -99,7 +99,7 @@ api.use("*", async (c, next) => {
     const cost = tokenCost(c.req.method, c.req.path);
     await burst(c.env, `u:${user.id}`);
     if (cost.writes || cost.photos) await burst(c.env, `u:${user.id}`, "write");
-    await meter(c.env, user.id, cost);
+    await meter(c.env, user.id, cost, !!c.get("access")?.admin);
   }
   await next();
 });
@@ -258,16 +258,21 @@ api.post("/upload/:secret", async (c) => {
   const out: { id: string; url: string }[] = [];
   // Reject oversized files before they use up the link or the daily quota
   for (const f of files) checkSize(f.data.byteLength, true);
+  let admin: boolean | undefined;
   for (const f of files) {
     const user = await redeemUploadTicket(c.env, secret);
     await burst(c.env, `u:${user.id}`, "write");
-    await meter(c.env, user.id, { photos: 1 });
+    if (admin === undefined) {
+      const row = await loadAccessRow(c.env, user.id);
+      admin = !!row && (await evaluateAccess(c.env, row)).admin;
+    }
+    await meter(c.env, user.id, { photos: 1 }, admin);
     out.push(await storePhoto(c.env, user, f.data, f.type, undefined, true));
   }
   return c.json({ photo_ids: out.map((p) => p.id), photos: out }, 201);
 });
 
-api.get("/usage", requireUser, async (c) => c.json(await usageToday(c.env, c.get("user")!.id)));
+api.get("/usage", requireUser, async (c) => c.json(await usageToday(c.env, c.get("user")!.id, !!c.get("access")?.admin)));
 
 // Personal access tokens for MCP
 api.get("/tokens", requireUser, async (c) => {

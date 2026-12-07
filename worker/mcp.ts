@@ -125,7 +125,7 @@ const TOOLS = [
     description:
       "Post to a place. Everything is optional except it can't be empty: you can post only photos now and add the verdict / comment later with update_review. " +
       "verdict is one of 必吃 (must eat), 可吃 (fine), 果腹 (just fills you up), 拉完了 (terrible) — only set it when the user said what they thought. " +
-      "Photos: photo_ids from upload_photos (best), or public image URLs, or small base64 images (max 2, under 1.5 MB each). Every photo must be 2 MB or less: downscale to about 2000 px first.",
+      "Photos: photo_ids from upload_photos (best), or public image URLs, or small base64 images (max 6 per call, under 1.5 MB each, and the whole request under 6 MB). Every photo must be 2 MB or less: downscale to about 2000 px first.",
     inputSchema: {
       type: "object",
       properties: {
@@ -136,7 +136,7 @@ const TOOLS = [
         photo_urls: { type: "array", items: { type: "string" }, maxItems: 6 },
         photos: {
           type: "array",
-          maxItems: 2,
+          maxItems: 6,
           items: {
             type: "object",
             properties: {
@@ -244,7 +244,7 @@ function toolCost(name: string, a: any): Cost {
     case "update_place":
       return { writes: 1, lookups: hasLinks(a) ? 1 : 0 };
     case "add_review":
-      return { writes: 1, photos: list(a.photo_urls, 6).length + list(a.photos, 2).length };
+      return { writes: 1, photos: list(a.photo_urls, 6).length + list(a.photos, 6).length };
     case "update_review":
       return { writes: 1, photos: list(a.add_photo_urls, 6).length };
     case "delete_review":
@@ -270,11 +270,11 @@ async function callTool(env: Env, me: Me, origin: string, name: string, args: an
   if (!TOOLS.some((t) => t.name === name)) throw new RpcError(-32602, `Unknown tool: ${name}`);
   const cost = toolCost(name, args);
   if (cost.writes || cost.photos) await burst(env, `u:${user.id}`, "write");
-  await meter(env, user.id, cost);
+  await meter(env, user.id, cost, me.admin);
 
   switch (name) {
     case "whoami":
-      return { id: user.id, name: user.name, username: user.username, admin: me.admin, usage_today: await usageToday(env, user.id) };
+      return { id: user.id, name: user.name, username: user.username, admin: me.admin, usage_today: await usageToday(env, user.id, me.admin) };
     case "search_places": {
       const verdict = args.verdict ? parseVerdict(args.verdict) ?? undefined : undefined;
       const places = await listPlaces(env, { q: args.query?.trim() || undefined, verdict });
@@ -345,7 +345,7 @@ async function callTool(env: Env, me: Me, origin: string, name: string, args: an
       };
     }
     case "add_review": {
-      const uploaded = await photosFromArgs(env, user, list(args.photo_urls, 6), list(args.photos, 2));
+      const uploaded = await photosFromArgs(env, user, list(args.photo_urls, 6), list(args.photos, 6));
       const ids = [...(Array.isArray(args.photo_ids) ? args.photo_ids : []), ...uploaded];
       const id = await createReview(env, user, String(args.place_id), {
         verdict: args.verdict,
