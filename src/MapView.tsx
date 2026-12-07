@@ -29,12 +29,22 @@ export interface MapApi {
   fit(places: PlaceSummary[], animate?: boolean): void;
 }
 
+/** The part of the map not covered by the panel / sheet / top bar */
+export interface ViewBounds {
+  w: number;
+  s: number;
+  e: number;
+  n: number;
+}
+
 interface Props {
   places: PlaceSummary[];
   selectedId: string | null;
   onSelect(id: string | null): void;
   padding: { left: number; bottom: number };
   onReady(api: MapApi): void;
+  /** Called when the map comes to rest (not while it moves) */
+  onView?(b: ViewBounds): void;
 }
 
 /** Draws a teardrop pin: verdict colour, genre emoji (2× for crisp rendering). */
@@ -119,7 +129,7 @@ function tintBasemap(map: MLMap) {
   }
 }
 
-export function MapView({ places, selectedId, onSelect, padding, onReady }: Props) {
+export function MapView({ places, selectedId, onSelect, padding, onReady, onView }: Props) {
   const el = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MLMap | null>(null);
   const loaded = useRef(false);
@@ -129,6 +139,8 @@ export function MapView({ places, selectedId, onSelect, padding, onReady }: Prop
   const meMarker = useRef<Marker | null>(null);
   placesRef.current = places;
   onSelectRef.current = onSelect;
+  const onViewRef = useRef(onView);
+  onViewRef.current = onView;
 
   useEffect(() => {
     const saved = (() => {
@@ -261,10 +273,32 @@ export function MapView({ places, selectedId, onSelect, padding, onReady }: Prop
       map.on("mouseenter", layer, () => (map.getCanvas().style.cursor = "pointer"));
       map.on("mouseleave", layer, () => (map.getCanvas().style.cursor = ""));
     }
+    const reportView = () => {
+      if (!onViewRef.current) return;
+      // Visible = the canvas minus the padding (panel, sheet, top bar)
+      const p = map.getPadding();
+      const pad = { top: p.top ?? 0, left: p.left ?? 0, right: p.right ?? 0, bottom: p.bottom ?? 0 };
+      const el = map.getCanvas();
+      const [w, h] = [el.clientWidth, el.clientHeight];
+      const corners = [
+        [pad.left, pad.top],
+        [w - pad.right, pad.top],
+        [pad.left, h - pad.bottom],
+        [w - pad.right, h - pad.bottom],
+      ].map(([x, y]) => map.unproject([x, y]));
+      onViewRef.current({
+        w: Math.min(...corners.map((c) => c.lng)),
+        e: Math.max(...corners.map((c) => c.lng)),
+        s: Math.min(...corners.map((c) => c.lat)),
+        n: Math.max(...corners.map((c) => c.lat)),
+      });
+    };
     map.on("moveend", () => {
       const c = map.getCenter();
       localStorage.setItem(VIEW_KEY, JSON.stringify({ c: [c.lng, c.lat], z: map.getZoom() }));
+      reportView();
     });
+    map.once("idle", reportView);
 
     onReady({
       flyTo: (lng, lat, zoom) => map.flyTo({ center: [lng, lat], zoom: zoom ?? Math.max(map.getZoom(), 15), speed: 1.6 }),

@@ -87,9 +87,9 @@ const EXACT: Record<string, [string, string]> = {
   这个链接已经属于另一家店了: ["このリンクは別のお店で使われています", "That link already belongs to another place"],
   "评分抓取失败，稍后再试": ["評価を取得できませんでした。後でもう一度お試しください", "Couldn't fetch the ratings, try again later"],
   "图片太大了（上限 12MB）": ["画像が大きすぎます（上限 12MB）", "Image too large (12 MB max)"],
-  "图片太大了（上限 2MB）：请先把长边缩到 2000px 左右再传（如 sips -Z 2000 或 magick -resize 2000x2000>）": [
-    "画像が大きすぎます（上限 2MB）：長辺を 2000px 程度に縮小してからアップロードしてください（例：sips -Z 2000 / magick -resize 2000x2000>）",
-    "Image too large (2 MB max): downscale it to about 2000 px on the long edge first (e.g. sips -Z 2000 or magick -resize 2000x2000>)",
+  "图片太大了（上限 2MB）：请先把长边缩到 2000px 左右并转成 AVIF 再传（如 magick a.jpg -resize '2000x2000>' -quality 60 a.avif）": [
+    "画像が大きすぎます（上限 2MB）：長辺を 2000px 程度に縮小し、AVIF に変換してからアップロードしてください（例：magick a.jpg -resize '2000x2000>' -quality 60 a.avif）",
+    "Image too large (2 MB max): downscale it to about 2000 px on the long edge and convert it to AVIF first (e.g. magick a.jpg -resize '2000x2000>' -quality 60 a.avif)",
   ],
   "不是支持的图片格式（JPEG / PNG / WebP / AVIF / GIF / HEIC）": [
     "対応していない画像形式です（JPEG / PNG / WebP / AVIF / GIF / HEIC）",

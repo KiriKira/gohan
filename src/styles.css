@@ -336,12 +336,73 @@ h3 {
 }
 .list-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
-  padding: 2px 6px 10px;
+  gap: 8px;
+  padding: 0 4px 10px;
 }
-.list-head h2 {
-  font-size: 17px;
+/* 安利榜 / 最新: two tabs with a sliding thumb (transform only, so it stays on the compositor) */
+.sort-seg {
+  position: relative;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  padding: 3px;
+  border-radius: 999px;
+  background: rgba(29, 26, 22, 0.06);
+}
+.sort-seg button {
+  position: relative;
+  z-index: 1;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 650;
+  white-space: nowrap;
+  color: var(--muted);
+  transition: color 0.25s var(--ease);
+}
+.sort-seg button[aria-selected="true"] {
+  color: var(--ink);
+}
+.sort-thumb {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
+  width: calc(50% - 3px);
+  border-radius: 999px;
+  background: #fff;
+  box-shadow: var(--shadow-sm);
+  transition: transform 0.32s var(--ease);
+}
+.sort-seg.recent .sort-thumb {
+  transform: translateX(100%);
+}
+.list-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.view-toggle {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 10px;
+  color: var(--muted);
+  background: rgba(29, 26, 22, 0.06);
+  transition: background 0.2s, color 0.2s, transform 0.2s var(--ease);
+}
+.view-toggle:hover {
+  color: var(--ink);
+}
+.view-toggle:active {
+  transform: scale(0.92);
+}
+.view-toggle.on {
+  background: var(--ink);
+  color: #fff;
 }
 .card {
   display: flex;
