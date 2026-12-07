@@ -50,7 +50,8 @@
     // Set to "1" only for local development: enables /auth/dev fake login
     "DEV_LOGIN": "",
     // Daily quotas for API-token traffic (MCP + scripts), sized for the Workers free plan.
-    // Format "calls,writes,photos,lookups" per user per day (UTC). Empty = defaults 600,150,120,60.
+    // Format "calls,writes,photos,lookups" per user per day (UTC). Empty = defaults 1000,300,200,100.
+    // Admins get 3× these (the whole-site caps below still apply).
     "TOKEN_DAILY_QUOTA": "",
     // Whole site, all tokens together: "calls,lookups" per day. Empty = defaults 20000,300.
     "TOKEN_GLOBAL_QUOTA": ""

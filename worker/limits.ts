@@ -24,23 +24,28 @@ export interface Usage {
 }
 export type Cost = Partial<Usage>;
 
-const DEFAULT_USER: Usage = { calls: 600, writes: 150, photos: 120, lookups: 60 };
+// Sized for a group of ~50 with a handful of agent users; the whole-site caps below are what
+// protects the free plan (and the Google Places bill), so per-person quotas can be generous.
+const DEFAULT_USER: Usage = { calls: 1000, writes: 300, photos: 200, lookups: 100 };
+/** Admins get this many times the per-person quota (whole-site caps still apply). */
+const ADMIN_FACTOR = 3;
 const DEFAULT_GLOBAL = { calls: 20_000, lookups: 300 };
 
 function parseList(s: string | undefined): number[] {
   return (s ?? "").split(",").map((x) => Number(x.trim()));
 }
 
-export function quotas(env: Env) {
+export function quotas(env: Env, admin = false) {
   const u = parseList(env.TOKEN_DAILY_QUOTA);
   const g = parseList(env.TOKEN_GLOBAL_QUOTA);
   const pick = (v: number | undefined, d: number) => (v !== undefined && Number.isFinite(v) && v > 0 ? v : d);
+  const f = admin ? ADMIN_FACTOR : 1;
   return {
     user: {
-      calls: pick(u[0], DEFAULT_USER.calls),
-      writes: pick(u[1], DEFAULT_USER.writes),
-      photos: pick(u[2], DEFAULT_USER.photos),
-      lookups: pick(u[3], DEFAULT_USER.lookups),
+      calls: pick(u[0], DEFAULT_USER.calls) * f,
+      writes: pick(u[1], DEFAULT_USER.writes) * f,
+      photos: pick(u[2], DEFAULT_USER.photos) * f,
+      lookups: pick(u[3], DEFAULT_USER.lookups) * f,
     },
     global: { calls: pick(g[0], DEFAULT_GLOBAL.calls), lookups: pick(g[1], DEFAULT_GLOBAL.lookups) },
   };
@@ -65,7 +70,7 @@ export async function burst(env: Env, key: string, kind: "any" | "write" = "any"
  * The usage is recorded first (one row write), so retries after a refusal keep counting:
  * a looping client stays refused until the reset.
  */
-export async function meter(env: Env, userId: number, cost: Cost): Promise<Usage> {
+export async function meter(env: Env, userId: number, cost: Cost, admin = false): Promise<Usage> {
   const c = { calls: cost.calls ?? 1, writes: cost.writes ?? 0, photos: cost.photos ?? 0, lookups: cost.lookups ?? 0 };
   const day = today();
   const [mine, all] = await env.DB.batch<any>([
@@ -80,7 +85,7 @@ export async function meter(env: Env, userId: number, cost: Cost): Promise<Usage
   ]);
   const used = mine.results[0] as Usage;
   const total = all.results[0] as { calls: number; lookups: number };
-  const q = quotas(env);
+  const q = quotas(env, admin);
   for (const k of Object.keys(LABEL) as (keyof Usage)[]) {
     if (c[k] > 0 && used[k] > q.user[k]) {
       throw new HttpError(429, `今天的${LABEL[k]}额度用完了（${q.user[k]} 次），北京时间 08:00 / 日本时间 09:00 重置`);
@@ -93,11 +98,11 @@ export async function meter(env: Env, userId: number, cost: Cost): Promise<Usage
   return used;
 }
 
-export async function usageToday(env: Env, userId: number) {
+export async function usageToday(env: Env, userId: number, admin = false) {
   const row = await env.DB.prepare("SELECT calls, writes, photos, lookups FROM usage WHERE day = ?1 AND user_id = ?2")
     .bind(today(), userId)
     .first<Usage>();
-  const q = quotas(env).user;
+  const q = quotas(env, admin).user;
   const used = row ?? { calls: 0, writes: 0, photos: 0, lookups: 0 };
   return {
     day: today(),
