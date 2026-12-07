@@ -37,6 +37,19 @@ const BROWSER_UA =
 
 export type LinkKind = "google" | "tabelog";
 
+/**
+ * The link inside whatever was pasted: share sheets add the shop name ("ラーメン海鳴 … https://…"),
+ * and people drop the scheme ("tabelog.com/fukuoka/…").
+ */
+export function extractUrl(raw: string | null | undefined): string | undefined {
+  const s = raw?.trim();
+  if (!s) return undefined;
+  const withScheme = s.match(/https?:\/\/[^\s"'<>（）「」、]+/i)?.[0];
+  if (withScheme) return withScheme;
+  const bare = s.match(/(?:^|\s)((?:[\w-]+\.)*(?:tabelog\.com|goo\.gl|g\.co|google\.[a-z.]+)\/[^\s"'<>（）「」、]*)/i)?.[1];
+  return bare ? `https://${bare}` : s;
+}
+
 export function classifyLink(raw: string): LinkKind | null {
   let u: URL;
   try {
@@ -203,7 +216,7 @@ interface GPlace {
   userRatingCount?: number;
   googleMapsUri?: string;
   primaryTypeDisplayName?: { text: string };
-  addressComponents?: { longText: string; types: string[] }[];
+  addressComponents?: { longText?: string; types?: string[] }[];
 }
 
 export interface PlaceCandidate {
@@ -221,7 +234,8 @@ export interface PlaceCandidate {
 }
 
 function fromGPlace(p: GPlace): PlaceCandidate {
-  const comp = (t: string) => p.addressComponents?.find((c) => c.types.includes(t))?.longText;
+  // Some components come without `types`
+  const comp = (t: string) => p.addressComponents?.find((c) => c.types?.includes(t))?.longText;
   const address = p.formattedAddress?.replace(/^日本、\s*(〒\d{3}-\d{4}\s*)?/, "");
   const parsed = parseJpAddress(address);
   return {
@@ -725,13 +739,13 @@ async function resolveTabelog(env: Env, raw: string, info: LinkInfo) {
 export async function resolveLinks(
   env: Env,
   links: { google_url?: string | null; tabelog_url?: string | null; google_place_id?: string | null },
-  opts: { autoTabelog?: boolean } = {},
+  opts: { autoTabelog?: boolean; findGoogle?: boolean } = {},
 ) {
   const info: LinkInfo = { warnings: [] };
   const placeId = links.google_place_id?.trim() || undefined;
   const google =
-    links.google_url?.trim() || (placeId ? `https://www.google.com/maps/place/?q=place_id:${placeId}` : undefined);
-  const tabelog = links.tabelog_url?.trim();
+    extractUrl(links.google_url) || (placeId ? `https://www.google.com/maps/place/?q=place_id:${placeId}` : undefined);
+  const tabelog = extractUrl(links.tabelog_url);
   if (google) {
     try {
       await resolveGoogle(env, google, info, placeId);
@@ -753,10 +767,15 @@ export async function resolveLinks(
     await autoTabelog(env, info);
   }
   // Only a Tabelog link: try to find the same shop on Google for the second rating
-  if (!google && info.name && !info.google_place_id && env.GOOGLE_MAPS_API_KEY) {
-    const near = info.lat !== undefined ? { lat: info.lat, lng: info.lng!, radius: 150 } : undefined;
-    const cand = (await googleSearch(env, info.name, near, 1))[0];
-    if (cand && (!near || distanceM(near, cand) < 300)) applyCandidate(info, cand);
+  // (a bonus: if it fails, the Tabelog link is still saved)
+  if (!google && info.name && !info.google_place_id && env.GOOGLE_MAPS_API_KEY && opts.findGoogle !== false) {
+    try {
+      const near = info.lat !== undefined ? { lat: info.lat, lng: info.lng!, radius: 150 } : undefined;
+      const cand = (await googleSearch(env, info.name, near, 1))[0];
+      if (cand && (!near || distanceM(near, cand) < 300)) applyCandidate(info, cand);
+    } catch (e) {
+      console.warn("google match", e);
+    }
   }
   return info;
 }
