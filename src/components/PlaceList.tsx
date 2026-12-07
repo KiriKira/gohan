@@ -11,11 +11,11 @@ export function PlaceCard({ p }: { p: PlaceSummary }) {
   return (
     <button className="card" onClick={() => navigate(`/p/${p.id}`)}>
       <div className="card-thumb" style={{ "--c": m.color } as React.CSSProperties}>
-        {p.cover ? (
-          <img src={p.cover} alt="" loading="lazy" />
-        ) : (
-          <ExtImg src={p.tabelog_image} fallback={<span>{m.emoji}</span>} />
-        )}
+        {/* Tabelog's photo of the shop first; friends' latest photo if there's none or it fails */}
+        <ExtImg
+          src={p.tabelog_image}
+          fallback={p.cover ? <img src={p.cover} alt="" loading="lazy" /> : <span>{m.emoji}</span>}
+        />
       </div>
       <div className="card-body">
         <div className="card-title">

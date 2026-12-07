@@ -105,23 +105,18 @@ export function PlacePanel({ id, me, canPost, admin, version, onChanged, toast, 
         )}
       </div>
 
-      {allPhotos.length === 0 && place.tabelog_image && (
-        // No friend photos yet: Tabelog's photo of the shop, credited and linked
-        <ExtImg
-          src={place.tabelog_image}
-          render={(img) => (
-            <div className="strip">
+      {(place.tabelog_image || allPhotos.length > 0) && (
+        <div className="strip">
+          {/* Tabelog's photo of the shop leads (credited and linked); friends' photos follow */}
+          <ExtImg
+            src={place.tabelog_image}
+            render={(img) => (
               <a className="ext-photo" href={place.tabelog_url ?? undefined} target="_blank" rel="noreferrer">
                 {img}
                 <span>{t("📷 食べログ")}</span>
               </a>
-            </div>
-          )}
-        />
-      )}
-
-      {allPhotos.length > 0 && (
-        <div className="strip">
+            )}
+          />
           {allPhotos.map((u, i) => (
             <button key={u} onClick={() => setLb({ photos: allPhotos, i })}>
               <img src={u} alt="" loading="lazy" />
