@@ -699,6 +699,7 @@ textarea.body:focus {
   gap: 6px;
   overflow-x: auto;
   scroll-snap-type: x mandatory;
+  scroll-padding-inline: 16px;
   padding: 0 16px 4px;
   scrollbar-width: none;
 }
@@ -2060,6 +2061,7 @@ textarea.body {
 .ext-photo {
   position: relative;
   flex: none;
+  scroll-snap-align: start;
   height: 168px;
   border-radius: 16px;
   overflow: hidden;
