@@ -880,6 +880,32 @@ export function distanceM(a: { lat: number; lng: number }, b: { lat?: number; ln
   return 2 * R * Math.asin(Math.sqrt(s));
 }
 
+/**
+ * A Google link that never resolved to a place id (agent-supplied ?cid= / search links, or the
+ * API was rate-limited at the time): try again, matching on the stored name and spot.
+ * Runs unattended, so only a result at the place's own spot (< 500 m) is accepted.
+ */
+export async function reresolveGoogle(
+  env: Env,
+  place: { google_url?: string | null; name?: string; lat?: number; lng?: number },
+): Promise<{ google_place_id?: string; google_url?: string; google_rating?: number | null; google_count?: number | null }> {
+  if (!place.google_url || !googleKeys(env).length) return {};
+  const info: LinkInfo = { warnings: [] };
+  try {
+    await resolveGoogle(env, place.google_url, info, undefined, { name: place.name, lat: place.lat, lng: place.lng });
+  } catch (e) {
+    console.warn("google re-resolve", e);
+  }
+  const here = place.lat !== undefined && place.lng !== undefined ? { lat: place.lat, lng: place.lng } : undefined;
+  if (!info.google_place_id || (here && distanceM(here, info) >= 500)) return {};
+  return {
+    google_place_id: info.google_place_id,
+    google_url: info.google_url,
+    google_rating: info.google_rating ?? null,
+    google_count: info.google_count ?? null,
+  };
+}
+
 /** Re-fetch public ratings for an existing place. */
 export async function freshRatings(
   env: Env,
@@ -902,23 +928,8 @@ export async function freshRatings(
     tabelog_count?: number | null;
     tabelog_image?: string;
   } = {};
-  // A Google link that never resolved to a place id (agent-supplied ?cid= / search links,
-  // or the API was rate-limited at the time): try again, matching on the stored name and spot
-  if (!place.google_place_id && place.google_url && googleKeys(env).length) {
-    const info: LinkInfo = { warnings: [] };
-    try {
-      await resolveGoogle(env, place.google_url, info, undefined, { name: place.name, lat: place.lat, lng: place.lng });
-    } catch (e) {
-      console.warn("google re-resolve", e);
-    }
-    // Refresh runs unattended: only accept a result at the place's own spot
-    const here = place.lat !== undefined && place.lng !== undefined ? { lat: place.lat, lng: place.lng } : undefined;
-    if (info.google_place_id && (!here || distanceM(here, info) < 500)) {
-      out.google_place_id = info.google_place_id;
-      if (info.google_url) out.google_url = info.google_url;
-      out.google_rating = info.google_rating ?? null;
-      out.google_count = info.google_count ?? null;
-    }
+  if (!place.google_place_id && place.google_url) {
+    Object.assign(out, await reresolveGoogle(env, place));
   } else if (place.google_place_id) {
     const d = await googleDetails(env, place.google_place_id, ["rating", "userRatingCount"]).catch((e) => {
       console.warn("google refresh", e);
