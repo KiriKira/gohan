@@ -774,6 +774,10 @@ textarea.body:focus {
 .strip button:first-child {
   height: 168px;
 }
+/* <Pic> wraps photos in <picture> for the WebP fallback: lay the <img> out as if it were alone */
+picture {
+  display: contents;
+}
 .strip img {
   height: 100%;
   width: auto;

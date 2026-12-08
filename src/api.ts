@@ -35,12 +35,15 @@ export interface PlaceSummary {
   verdict: Verdict | null;
   review_count: number;
   cover: string | null;
+  cover_alt: string | null;
   last_activity: number;
 }
 
 export interface Photo {
   id: string;
   url: string;
+  /** WebP copy of an AVIF photo, for browsers without AVIF */
+  alt?: string;
   width: number | null;
   height: number | null;
 }
@@ -208,7 +211,7 @@ let encoder: Worker | null = null;
 let encodeSeq = 0;
 const pending = new Map<number, (r: EncodeResponse) => void>();
 
-function avif(file: File, maxEdge: number): Promise<{ blob: Blob; width: number; height: number }> {
+function avif(file: File, maxEdge: number): Promise<{ blob: Blob; alt?: Blob; width: number; height: number }> {
   if (!encoder) {
     encoder = new Worker(new URL("./avif.worker.ts", import.meta.url), { type: "module" });
     encoder.onmessage = (e: MessageEvent<EncodeResponse>) => {
@@ -252,7 +255,10 @@ async function webp(file: File, maxEdge: number): Promise<{ blob: Blob; width: n
   return blob && blob.type === "image/webp" ? { blob, width, height } : null;
 }
 
-export async function compressImage(file: File, maxEdge = 2048): Promise<{ blob: Blob; width: number; height: number }> {
+export async function compressImage(
+  file: File,
+  maxEdge = 2048,
+): Promise<{ blob: Blob; alt?: Blob; width: number; height: number }> {
   try {
     return await avif(file, maxEdge);
   } catch (e) {

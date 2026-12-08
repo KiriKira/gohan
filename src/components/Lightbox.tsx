@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
+import { Pic } from "./Pic";
 import { t } from "../i18n";
 
-export function Lightbox({ photos, start, onClose }: { photos: string[]; start: number; onClose(): void }) {
+export function Lightbox({ photos, start, onClose }: { photos: { url: string; alt?: string }[]; start: number; onClose(): void }) {
   const [i, setI] = useState(start);
   useEffect(() => {
     const on = (e: KeyboardEvent) => {
@@ -24,7 +25,7 @@ export function Lightbox({ photos, start, onClose }: { photos: string[]; start: 
         if (dx > 50) setI((x) => Math.max(0, x - 1));
       }}
     >
-      <img src={photos[i]} alt="" onClick={(e) => e.stopPropagation()} />
+      <Pic key={photos[i].url} src={photos[i].url} alt={photos[i].alt} onClick={(e) => e.stopPropagation()} />
       {photos.length > 1 && (
         <>
           <button className="lb-nav prev" disabled={i === 0} onClick={(e) => (e.stopPropagation(), setI(i - 1))}>

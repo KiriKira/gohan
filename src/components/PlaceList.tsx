@@ -1,4 +1,5 @@
 import type { PlaceSummary } from "../api";
+import { Pic } from "./Pic";
 import { timeAgo } from "../api";
 import { navigate } from "../router";
 import { VERDICT_META, NO_VERDICT } from "../verdict";
@@ -15,7 +16,7 @@ export function PlaceCard({ p }: { p: PlaceSummary }) {
         {/* Tabelog's photo of the shop first; friends' latest photo if there's none or it fails */}
         <ExtImg
           src={p.tabelog_image}
-          fallback={p.cover ? <img src={p.cover} alt="" loading="lazy" /> : <span>{m.emoji}</span>}
+          fallback={p.cover ? <Pic src={p.cover} alt={p.cover_alt} loading="lazy" /> : <span>{m.emoji}</span>}
         />
       </div>
       <div className="card-body">

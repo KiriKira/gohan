@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
-import { api, loginUrl, timeAgo, type PlaceDetail, type User } from "../api";
+import { Pic } from "./Pic";
+import { useWheelX } from "./useWheelX";
+import { api, loginUrl, timeAgo, type Photo, type PlaceDetail, type User } from "../api";
 import { navigate } from "../router";
 import { Avatar, ExternalRatings, VerdictBar, VerdictPill } from "./Ratings";
 import { Lightbox } from "./Lightbox";
@@ -24,7 +26,8 @@ interface Props {
 export function PlacePanel({ id, me, canPost, admin, version, onChanged, toast, onLoaded }: Props) {
   const [place, setPlace] = useState<PlaceDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [lb, setLb] = useState<{ photos: string[]; i: number } | null>(null);
+  const [lb, setLb] = useState<{ photos: Photo[]; i: number } | null>(null);
+  const stripRef = useWheelX<HTMLDivElement>();
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
 
@@ -57,7 +60,7 @@ export function PlacePanel({ id, me, canPost, admin, version, onChanged, toast, 
     );
   if (!place || place.id !== id) return <PanelSkeleton />;
 
-  const allPhotos = place.reviews.flatMap((r) => r.photos.map((p) => p.url));
+  const allPhotos = place.reviews.flatMap((r) => r.photos);
   const mine = me ? place.reviews.find((r) => r.user.id === me.id) : undefined;
   // The place itself is edited by whoever added it, and by admins
   const canEdit = canPost && !!me && (place.created_by === me.id || admin);
@@ -103,7 +106,7 @@ export function PlacePanel({ id, me, canPost, admin, version, onChanged, toast, 
       </div>
 
       {(place.tabelog_image || allPhotos.length > 0) && (
-        <div className="strip">
+        <div className="strip" ref={stripRef}>
           {/* Tabelog's photo of the shop leads (credited and linked); friends' photos follow */}
           <ExtImg
             src={place.tabelog_image}
@@ -114,9 +117,9 @@ export function PlacePanel({ id, me, canPost, admin, version, onChanged, toast, 
               </a>
             )}
           />
-          {allPhotos.map((u, i) => (
-            <button key={u} onClick={() => setLb({ photos: allPhotos, i })}>
-              <img src={u} alt="" loading="lazy" />
+          {allPhotos.map((ph, i) => (
+            <button key={ph.id} onClick={() => setLb({ photos: allPhotos, i })}>
+              <Pic src={ph.url} alt={ph.alt} loading="lazy" />
             </button>
           ))}
         </div>
@@ -208,7 +211,7 @@ export function PlacePanel({ id, me, canPost, admin, version, onChanged, toast, 
         {place.reviews.length === 0 && <p className="muted center pad">{t("还没有人点评，来当第一个吧")}</p>}
         <ul className="reviews">
           {place.reviews.map((r) => {
-            const photos = r.photos.map((p) => p.url);
+            const photos = r.photos;
             return (
               <li key={r.id} className="review">
                 <div className="review-head">
@@ -225,9 +228,9 @@ export function PlacePanel({ id, me, canPost, admin, version, onChanged, toast, 
                 {r.body && <p className="review-body">{r.body}</p>}
                 {photos.length > 0 && (
                   <div className={`review-photos n${Math.min(photos.length, 4)}`}>
-                    {photos.slice(0, 4).map((u, i) => (
-                      <button key={u} onClick={() => setLb({ photos, i })}>
-                        <img src={u} alt="" loading="lazy" />
+                    {photos.slice(0, 4).map((ph, i) => (
+                      <button key={ph.id} onClick={() => setLb({ photos, i })}>
+                        <Pic src={ph.url} alt={ph.alt} loading="lazy" />
                         {i === 3 && photos.length > 4 && <span className="more">+{photos.length - 4}</span>}
                       </button>
                     ))}

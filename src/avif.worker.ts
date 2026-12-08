@@ -2,7 +2,8 @@
 /*
  * Photo encoder, off the main thread: decode (EXIF orientation applied, metadata incl. GPS
  * dropped), downscale, encode AVIF with libavif (WASM, single-threaded: the site isn't
- * cross-origin isolated, which threads would need). Loaded only when someone adds photos.
+ * cross-origin isolated, which threads would need), plus a WebP copy for browsers without AVIF.
+ * Loaded only when someone adds photos.
  */
 import factory from "@jsquash/avif/codec/enc/avif_enc.js";
 import wasmUrl from "@jsquash/avif/codec/enc/avif_enc.wasm?url";
@@ -14,7 +15,7 @@ export interface EncodeRequest {
   maxEdge: number;
 }
 export type EncodeResponse =
-  | { id: number; blob: Blob; width: number; height: number }
+  | { id: number; blob: Blob; alt?: Blob; width: number; height: number }
   | { id: number; error: string };
 
 type AvifModule = { encode(data: BufferSource, w: number, h: number, opts: typeof defaultOptions): Uint8Array | null };
@@ -32,6 +33,8 @@ self.onmessage = async (e: MessageEvent<EncodeRequest>) => {
     const ctx = canvas.getContext("2d")!;
     ctx.drawImage(bmp, 0, 0, width, height);
     bmp.close();
+    // WebP copy for browsers without AVIF (and Telegram); Safari can't encode WebP, the server's cron makes it then
+    const alt = await canvas.convertToBlob({ type: "image/webp", quality: 0.8 }).catch(() => null);
     const pixels = ctx.getImageData(0, 0, width, height);
     const out = (await mod).encode(new Uint8Array(pixels.data.buffer), width, height, {
       ...defaultOptions,
@@ -41,7 +44,13 @@ self.onmessage = async (e: MessageEvent<EncodeRequest>) => {
       subsample: 1,
     });
     if (!out) throw new Error("AVIF encoding failed");
-    (self as DedicatedWorkerGlobalScope).postMessage({ id, blob: new Blob([out as BlobPart], { type: "image/avif" }), width, height } satisfies EncodeResponse);
+    (self as DedicatedWorkerGlobalScope).postMessage({
+      id,
+      blob: new Blob([out as BlobPart], { type: "image/avif" }),
+      alt: alt?.type === "image/webp" ? alt : undefined,
+      width,
+      height,
+    } satisfies EncodeResponse);
   } catch (err) {
     (self as DedicatedWorkerGlobalScope).postMessage({ id, error: String(err) } satisfies EncodeResponse);
   }

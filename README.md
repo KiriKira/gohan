@@ -202,12 +202,12 @@ REST API 也接受同样的 `Authorization: Bearer` 令牌，方便写脚本。
 
 站点为「公开」时，给爬虫的店铺页里还有一段隐藏的 `<article id="gohan-iv">`：店名、封面、评分、地址、链接，以及全部点评和照片。
 
-Telegram 显示不了 AVIF，Cloudflare Images 也只在 Enterprise 套餐才接受 AVIF 输入，所以照片的 JPEG 副本由 Browser Run 里的 Chrome 生成：
+照片的 WebP 副本：AVIF 照片另存一份 WebP（`alt/<原 key>.webp`），给不支持 AVIF 的浏览器（iOS 16 以前、老电脑）和 Telegram 用。
 
-- 每次一批 4 张，存进 R2 的 `jpg/<原 key>.jpg`，永久保留。
-- 只有 Telegram 的爬虫来取某家店时才转换这家的照片：当场做一批，最多等 7 秒；剩下的排队，由每小时的 cron 每次做一批。
-- 用的是每天 Browser Run 额度里的时间。
-- 还没转换好的照片在 Instant View 里显示为「📷 N 张照片，在 Go飯 上看」的链接。Instant View 要用 Telegram 账号在 <https://instantview.telegram.org/> 建模板：
+- 网页上传时浏览器顺手编码一份，一起上传。
+- 页面用 `<picture>` 让浏览器自己选，不需要脚本。
+- Agent 上传（MCP / 上传链接）只有原图，每小时的 cron 用 Browser Run 里的 Chrome 每次转 4 张。Cloudflare Images 只在 Enterprise 套餐接受 AVIF 输入，Worker 本身在免费套餐的 CPU 限制内解不了 AVIF。
+- 还没有副本的照片在 Instant View 里显示为「📷 N 张照片，在 Go飯 上看」的链接。
 
 1. 打开 *My Templates*，输入任意一个店铺链接，例如 `https://gohan.openkiri.zip/p/xxxx`。
 2. 把下面的规则贴进去，看右侧预览没问题就保存。
@@ -238,7 +238,7 @@ worker/        Cloudflare Worker
   webhook.ts   Telegram webhook：审批按钮、/chatid
   settings.ts  站点设置（浏览权限开关）
   og.ts        链接预览（Open Graph）与 Instant View 用的 HTML
-  preview.ts   照片的 JPEG 副本（Browser Run 转换，给 Telegram 用）
+  alt.ts       AVIF 照片的 WebP 副本（老浏览器和 Telegram 用；agent 上传的由 Browser Run 转换）
   links.ts     Google / 食べログ 链接解析与评分
   geocode.ts   Nominatim 反向地理编码（坐标 → 都道府県 / 市区町村）
   service.ts   店铺 / 点评 / 照片业务逻辑（REST 与 MCP 共用）

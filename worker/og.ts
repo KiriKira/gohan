@@ -1,8 +1,7 @@
 import type { Env } from "./env";
 import { getViewMode } from "./settings";
 import type { Verdict } from "./util";
-import { BROWSER_DAILY_MS } from "./links";
-import { convertPreviews, PREVIEW_BATCH, PREVIEWABLE, previewKey, queuePreviews } from "./preview";
+import { COMPATIBLE } from "./alt";
 
 /*
  * Link previews (Open Graph) for Telegram, Discord, iMessage & co.
@@ -25,14 +24,10 @@ export function isCrawler(req: Request): boolean {
   return CRAWLER.test(req.headers.get("user-agent") ?? "");
 }
 
-/** Only Telegram (link preview / Instant View) gets AVIF photos converted on demand */
-const isTelegram = (req: Request) => /telegram/i.test(req.headers.get("user-agent") ?? "");
 
 const SITE = "Go飯";
 const HOME_DESC = "朋友们在日本吃过的店：🔥必吃 / 👌可吃 / 🍙果腹 / 💩拉完了";
 const VERDICT: Record<Verdict, string> = { must: "🔥 必吃", ok: "👌 可吃", filler: "🍙 果腹", bad: "💩 拉完了" };
-/** How long a crawler waits for photos to be converted before the page goes out without them */
-const CONVERT_WAIT_MS = 7_000;
 
 interface Meta {
   title: string;
@@ -45,7 +40,7 @@ interface Meta {
 }
 
 /** Serves `/` and `/p/:id`. */
-export async function pageResponse(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+export async function pageResponse(req: Request, env: Env): Promise<Response> {
   const url = new URL(req.url);
   const shell = await env.ASSETS.fetch(new Request(new URL("/", url), req));
   if (!isCrawler(req) || req.method !== "GET" || !shell.headers.get("content-type")?.includes("text/html")) return shell;
@@ -60,7 +55,7 @@ export async function pageResponse(req: Request, env: Env, ctx: ExecutionContext
   const id = url.pathname.match(/^\/p\/([\w-]{1,40})\/?$/)?.[1];
   if (id) {
     try {
-      Object.assign(meta, await placeMeta(env, ctx, id, url, isTelegram(req)));
+      Object.assign(meta, await placeMeta(env, id, url));
     } catch (e) {
       console.error("og", e);
     }
@@ -88,7 +83,7 @@ export async function pageResponse(req: Request, env: Env, ctx: ExecutionContext
   return new Response(res.body, { status: 200, headers });
 }
 
-async function placeMeta(env: Env, ctx: ExecutionContext, id: string, url: URL, convert: boolean): Promise<Partial<Meta>> {
+async function placeMeta(env: Env, id: string, url: URL): Promise<Partial<Meta>> {
   const place = await env.DB.prepare(
     `SELECT id, name, genre, area, prefecture, address, google_rating, google_count, tabelog_rating, tabelog_count,
             tabelog_image, tabelog_url, google_url
@@ -117,7 +112,7 @@ async function placeMeta(env: Env, ctx: ExecutionContext, id: string, url: URL, 
        FROM reviews r JOIN users u ON u.id = r.user_id WHERE r.place_id = ?1 ORDER BY r.created_at DESC LIMIT 50`,
     ).bind(id),
     env.DB.prepare(
-      `SELECT ph.id, ph.review_id, ph.r2_key, ph.preview FROM photos ph JOIN reviews r ON r.id = ph.review_id
+      `SELECT ph.review_id, ph.r2_key, ph.alt_key FROM photos ph JOIN reviews r ON r.id = ph.review_id
        WHERE r.place_id = ?1 ORDER BY r.created_at DESC, ph.position LIMIT 100`,
     ).bind(id),
   ]) as [D1Result<any>, D1Result<any>];
@@ -140,22 +135,10 @@ async function placeMeta(env: Env, ctx: ExecutionContext, id: string, url: URL, 
     .filter(Boolean)
     .join(" ｜ ") || HOME_DESC;
 
-  // AVIF / WebP photos are shown through their JPEG copy. When Telegram asks for the page, missing
-  // copies are made: one batch now (waited for briefly), the rest queued for the hourly cron.
-  const pending = convert ? photos.filter((p) => !PREVIEWABLE.test(p.r2_key) && (p.preview === 0 || p.preview === 3)) : [];
-  if (pending.length) {
-    const job = convertPreviews(env, pending, BROWSER_DAILY_MS);
-    const later = pending.slice(PREVIEW_BATCH).filter((p) => p.preview === 0);
-    ctx.waitUntil(
-      Promise.all([job, later.length ? queuePreviews(env, later.map((p) => p.id)) : null]).catch((e) => console.error("preview", e)),
-    );
-    const done = await Promise.race([job.catch(() => [] as string[]), new Promise<string[]>((r) => setTimeout(() => r([]), CONVERT_WAIT_MS))]);
-    for (const p of photos) if (done.includes(p.id)) p.preview = 1;
-  }
-
   const photoUrl = (key: string) => new URL(`/photos/${key.split("/").map(encodeURIComponent).join("/")}`, url).href;
+  // Telegram can't show AVIF: those go through their WebP copy, or become a link until it exists
   const shareable = (p: any): string | null =>
-    PREVIEWABLE.test(p.r2_key) ? photoUrl(p.r2_key) : p.preview === 1 ? photoUrl(previewKey(p.r2_key)) : null;
+    COMPATIBLE.test(p.r2_key) ? photoUrl(p.r2_key) : p.alt_key ? photoUrl(p.alt_key) : null;
   if (!meta.image) {
     const first = photos.map(shareable).find(Boolean);
     if (first) meta.image = first;
@@ -188,7 +171,7 @@ function renderArticle(
     .join(" · ");
   const items = reviews
     .map((r) => {
-      // Photos without a JPEG copy yet (Instant View can't load AVIF) become a link to the site
+      // Photos without a WebP copy yet (Instant View can't load AVIF) become a link to the site
       const all = photos.get(r.id) ?? [];
       const shown = all.filter((src): src is string => !!src);
       const hidden = all.length - shown.length;
