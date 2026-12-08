@@ -64,7 +64,6 @@ async function convert(env: Env, todo: Pending[], budgetMs: number): Promise<num
   const res = await browserAction(env, budgetMs, "content", {
     html: `<!doctype html><body>${imgs.join("")}<script>${SCRIPT}</script></body>`,
     waitForSelector: { selector: "#out", timeout: 20_000 },
-    cacheTTL: 0,
   });
   if (!res) return 0;
   const data = (await res.json()) as { success: boolean; result?: string };
