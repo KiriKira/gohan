@@ -6,6 +6,7 @@
 - **搜索 + 筛选**：输入店名 / 地区 / 类型（简体中文也能搜，例如「关西」「拉面」「东京」）；或用 📍地区 逐级下钻（関東 → 東京都 → 渋谷区，每层都能停下），每次选择后地图平滑缩放到筛选结果；🍽️类型 按食べログ 的分类（ラーメン → つけ麺…）
 - **🎲 随便**：搜索框最右边的骰子，在当前筛选结果里按评价加权随机挑一家（必吃概率最高，拉完了不会被抽到）
 - **加店**：贴 Google Maps / 食べログ 链接自动识别店名、位置，并抓取 **Google 评分** 和 **食べログ 评分**（存进数据库，后台定期刷新，打开页面不会触发抓取）；只贴一个链接也行，另一边会按店名和位置自动匹配（连锁店分不清哪家分店时让你选）；也可以用 Google 搜索或在地图上手动选点
+- **🤤 想吃**：还没吃过的店也能先记下来：加店时选「还没吃过，加到想吃」，或在任何店铺页点「🤤 想吃」。顶部「🤤 我想吃」只看自己的清单（地图上这些店的图钉是粉色边），🎲 也能只在想吃里抽；店铺页能看到还有谁想吃。吃过之后写点评，会自动从想吃里移除
 - **点评**：不打星，只有四档；可带多张图（浏览器端缩到 2048px、压成 AVIF（不支持时退回 WebP）并去除 EXIF/GPS 后上传）。评价、文字、照片都可以先空着（至少要有一样），之后随时回来补评价、改文字、增删照片
 - **店铺信息**：只有添加这家店的人和管理员能修改；管理员可以删除任何店
 - **登录**：Telegram 官方 OpenID Connect（Authorization Code + PKCE）
@@ -161,13 +162,14 @@ claude mcp add --transport http gohan https://<你的域名>/mcp --header "Autho
 | --- | --- |
 | `search_places` / `get_place` | 搜店、看店铺详情和大家的点评（`mine: true` 是你自己的帖子，`can_edit` 表示你能不能改这家店） |
 | `lookup_link` / `search_google_places` | 预览 Google / 食べログ 链接，或在 Google 上搜店 |
-| `add_place` / `update_place` | 加店；修改店铺信息（只限添加者和管理员） |
+| `add_place` / `update_place` | 加店（`want: true` 同时加到想吃）；修改店铺信息（只限添加者和管理员） |
+| `set_want` | 把店加到 / 移出自己的想吃清单；`search_places` 带 `wanted: true` 列出想吃清单 |
 | `upload_photos` | 拿一个 30 分钟有效的一次性上传链接，agent 用 `curl -F file=@a.jpg <链接>` 直接传本地图片，返回 `photo_ids` |
 | `add_review` | 发帖：评价、文字、照片都可选（至少一样），所以可以先只放图 |
 | `update_review` / `delete_review` | 之后补评价、改文字、加图删图；删除自己的帖子 |
 | `whoami` | 当前账号和今天的用量 |
 
-典型流程：「帮我把这家店记上，这几张图先放上去」→ `add_place` → `upload_photos` + `curl` → `add_review`（只带 `photo_ids`）；过几天「给那家拉面补个必吃，写一句汤很浓」→ `get_place` 找到 `mine` 的帖子 → `update_review`。
+典型流程：「这家看着不错，先记到想吃」→ `add_place`（带 `want: true`）；「帮我把这家店记上，这几张图先放上去」→ `add_place` → `upload_photos` + `curl` → `add_review`（只带 `photo_ids`）；过几天「给那家拉面补个必吃，写一句汤很浓」→ `get_place` 找到 `mine` 的帖子 → `update_review`。
 
 ### 限流（按 Cloudflare 免费额度设计）
 

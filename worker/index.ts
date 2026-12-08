@@ -15,6 +15,7 @@ import {
   listPlaces,
   refreshPlace,
   refreshStaleRatings,
+  setWant,
   backfillAreas,
   backfillGooglePlaceIds,
   cleanup,
@@ -182,6 +183,17 @@ api.delete("/places/:id", requireUser, async (c) => {
 
 api.post("/places/:id/refresh", requireUser, async (c) => {
   await refreshPlace(c.env, c.req.param("id"), { strict: true });
+  return c.json(await getPlace(c.env, c.req.param("id")));
+});
+
+/** 想吃: save a place you haven't been to yet / take it off your list */
+api.put("/places/:id/want", requireUser, async (c) => {
+  await setWant(c.env, c.get("user")!, c.req.param("id"), true);
+  return c.json(await getPlace(c.env, c.req.param("id")));
+});
+
+api.delete("/places/:id/want", requireUser, async (c) => {
+  await setWant(c.env, c.get("user")!, c.req.param("id"), false);
   return c.json(await getPlace(c.env, c.req.param("id")));
 });
 

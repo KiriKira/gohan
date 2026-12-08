@@ -13,7 +13,7 @@ import {
   type GenreSel,
   type Node as DrillNode,
 } from "../filtering";
-import { VERDICT_META, VERDICTS, NO_VERDICT, type Verdict } from "../verdict";
+import { VERDICT_META, VERDICTS, NO_VERDICT, WANT, type Verdict } from "../verdict";
 import { areaName, t } from "../i18n";
 
 interface Props {
@@ -25,6 +25,8 @@ interface Props {
   onOpenPlace(id: string): void;
   onHome(): void;
   locked: boolean;
+  /** Logged in and allowed to post: shows the 想吃 filter */
+  meId: number | null;
 }
 
 type Suggestion =
@@ -32,7 +34,7 @@ type Suggestion =
   | { kind: "genre"; sel: GenreSel; label: string; sub: string; emoji: string }
   | { kind: "place"; place: PlaceSummary };
 
-export function TopBar({ places, filters, setFilters, onRoll, rolling, onOpenPlace, onHome, locked }: Props) {
+export function TopBar({ places, filters, setFilters, onRoll, rolling, onOpenPlace, onHome, locked, meId }: Props) {
   const [focused, setFocused] = useState(false);
   const [open, setOpen] = useState<"area" | "genre" | "verdict" | null>(null);
   const [active, setActive] = useState(0);
@@ -238,6 +240,21 @@ export function TopBar({ places, filters, setFilters, onRoll, rolling, onOpenPla
             onClick={() => setOpen(open === "verdict" ? null : "verdict")}
             onClear={() => setFilters({ verdict: null })}
           />
+          {meId != null && (
+            <button
+              className={`chip glass filter-chip want-chip ${filters.want ? "set" : ""}`}
+              aria-pressed={filters.want}
+              onClick={() => {
+                setOpen(null);
+                setFilters({ want: !filters.want });
+              }}
+              title={t("只看我想吃的店")}
+            >
+              <span>{WANT.emoji}</span>
+              <span className="fc-label">{t("我想吃")}</span>
+              <small>{places.filter((p) => p.want_by.includes(meId)).length}</small>
+            </button>
+          )}
         </div>
       )}
 

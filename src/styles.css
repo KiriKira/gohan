@@ -2168,3 +2168,49 @@ textarea.body {
   gap: 2px;
   min-width: 0;
 }
+
+/* ---------- 想吃 (want to eat) ---------- */
+:root {
+  --want: #d9487e;
+}
+.card-title {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.want-mark {
+  flex: none;
+  font-size: 14px;
+}
+.btn.want-btn {
+  color: var(--want);
+  border-color: color-mix(in srgb, var(--want) 35%, transparent);
+}
+.btn.want-btn.on {
+  background: var(--want);
+  color: #fff;
+  border-color: transparent;
+}
+.wanters {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 20px 0;
+}
+.wanters-faces {
+  display: inline-flex;
+}
+.wanters-faces .avatar {
+  box-shadow: 0 0 0 2px #fff;
+}
+.wanters-faces .avatar + .avatar {
+  margin-left: -7px;
+}
+.filter-chip.want-chip small {
+  color: inherit;
+  opacity: 0.6;
+}
+.filter-chip.want-chip.set {
+  background: var(--want);
+}

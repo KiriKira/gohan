@@ -41,7 +41,7 @@ export function App() {
   const [features, setFeatures] = useState({ google: false, devLogin: false, openMode: true });
   const [places, setPlaces] = useState<PlaceSummary[] | null>(null);
   const [version, setVersion] = useState(0);
-  const [filters, setFiltersState] = useState<Filters>({ query: "", verdict: null, area: null, genre: null });
+  const [filters, setFiltersState] = useState<Filters>({ query: "", verdict: null, area: null, genre: null, want: false });
   const [slot, setSlot] = useState<{ name: string; emoji: string; color: string; step: number; done: boolean } | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [picking, setPicking] = useState<((c: { lat: number; lng: number } | null) => void) | null>(null);
@@ -112,7 +112,8 @@ export function App() {
     return () => removeEventListener("keydown", on);
   }, []);
 
-  const filtered = useMemo(() => (places ? applyFilters(places, filters) : []), [places, filters]);
+  const meId = me?.id ?? null;
+  const filtered = useMemo(() => (places ? applyFilters(places, filters, meId) : []), [places, filters, meId]);
 
   // Home list: 安利榜 (best rated first, the default) or 最新; optionally only what the map shows
   const [sort, setSortState] = useState<SortMode>(() => (localStorage.getItem("gohan.sort") === "recent" ? "recent" : "top"));
@@ -145,7 +146,7 @@ export function App() {
   }, []);
 
   // Picking an area / genre glides the map to what's left, then the pins filter in place
-  const areaKey = JSON.stringify([filters.area, filters.genre]);
+  const areaKey = JSON.stringify([filters.area, filters.genre, filters.want]);
   const lastAreaKey = useRef(areaKey);
   useEffect(() => {
     if (lastAreaKey.current === areaKey) return;
@@ -318,7 +319,7 @@ export function App() {
           googleEnabled={features.google}
           mapCenter={() => mapApi.current?.center() ?? { lat: 35.68, lng: 139.76 }}
           pickLocation={pickLocation}
-          onCreated={loadPlaces}
+          onCreated={changed}
           toast={toast}
         />
       );
@@ -338,7 +339,9 @@ export function App() {
           <PlaceList
             places={listed}
             total={places.length}
-            filtered={!!(filters.query || filters.verdict || filters.area || filters.genre) || inView}
+            filtered={!!(filters.query || filters.verdict || filters.area || filters.genre || filters.want) || inView}
+            wantOnly={filters.want}
+            meId={meId}
             sort={sort}
             onSort={setSort}
             inView={inView}
@@ -360,6 +363,7 @@ export function App() {
     >
       <MapView
         places={filtered}
+        meId={meId}
         selectedId={route.id}
         onSelect={select}
         padding={padding}
@@ -376,6 +380,7 @@ export function App() {
         onOpenPlace={(id) => navigate(`/p/${id}`)}
         onHome={() => navigate("/")}
         locked={canView === false}
+        meId={canPost ? meId : null}
       />
 
       {slot && (
