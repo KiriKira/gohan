@@ -17,13 +17,15 @@ interface Props {
   canPost: boolean;
   /** Site admin: can edit and delete any place */
   admin: boolean;
+  /** Telegram Instant View template's rhash, when the site is public */
+  ivRhash: string | null;
   version: number;
   onChanged(): void;
   toast(msg: string): void;
   onLoaded(p: PlaceDetail): void;
 }
 
-export function PlacePanel({ id, me, canPost, admin, version, onChanged, toast, onLoaded }: Props) {
+export function PlacePanel({ id, me, canPost, admin, ivRhash, version, onChanged, toast, onLoaded }: Props) {
   const [place, setPlace] = useState<PlaceDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [lb, setLb] = useState<{ photos: Photo[]; i: number } | null>(null);
@@ -81,7 +83,9 @@ export function PlacePanel({ id, me, canPost, admin, version, onChanged, toast, 
   };
 
   const share = async () => {
-    const url = `${location.origin}/p/${place.id}`;
+    const page = `${location.origin}/p/${place.id}`;
+    // With an Instant View template, share the t.me/iv link: Telegram opens it as Instant View
+    const url = ivRhash ? `https://t.me/iv?url=${encodeURIComponent(page)}&rhash=${encodeURIComponent(ivRhash)}` : page;
     if (navigator.share) await navigator.share({ title: place.name, url }).catch(() => {});
     else {
       await navigator.clipboard.writeText(url);

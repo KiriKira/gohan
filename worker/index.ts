@@ -118,7 +118,13 @@ api.get("/me", async (c) => {
     user,
     access: c.get("access"),
     request,
-    features: { google: !!c.env.GOOGLE_MAPS_API_KEY, devLogin: c.env.DEV_LOGIN === "1", openMode: isOpenMode(c.env) },
+    features: {
+      google: !!c.env.GOOGLE_MAPS_API_KEY,
+      devLogin: c.env.DEV_LOGIN === "1",
+      openMode: isOpenMode(c.env),
+      // Instant View only has reviews to show when the site is public
+      ivRhash: viewMode === "public" ? c.env.TELEGRAM_IV_RHASH || null : null,
+    },
     viewMode,
     canView: viewMode === "public" || c.get("access")?.status === "ok",
   });

@@ -20,6 +20,8 @@ export interface Env {
   /** Extra approvers besides the group's admins */
   ADMIN_TELEGRAM_IDS?: string;
   DEV_LOGIN?: string;
+  /** rhash of the Telegram Instant View template: share links become t.me/iv links (public mode) */
+  TELEGRAM_IV_RHASH?: string;
   /** Default view mode until an admin changes it in the UI: "members" (default) or "public" */
   VIEW_MODE?: string;
   /** "calls,writes,photos,lookups" per user per day for token traffic */

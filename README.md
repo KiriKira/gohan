@@ -128,6 +128,7 @@ npx wrangler login
 | `ALLOWED_TELEGRAM_IDS` | 白名单，逗号分隔的 Telegram 数字 id |
 | `ADMIN_TELEGRAM_IDS` | 网站管理员，逗号分隔 |
 | `VIEW_MODE` | `members`（仅成员可看）或 `public`，网页里改过后以网页为准 |
+| `TELEGRAM_IV_RHASH` | Telegram Instant View 模板的 rhash（见下文「链接预览」）。站点公开时，分享按钮分享 `t.me/iv` 链接；留空则分享普通链接 |
 | `DEV_LOGIN` | 仅本地开发用，线上保持空 |
 | `TOKEN_DAILY_QUOTA` | 每人每天令牌额度 `调用,写入,照片,外部查询`，留空 = `1000,300,200,100`；管理员是 3 倍 |
 | `TOKEN_GLOBAL_QUOTA` | 全站每天令牌额度 `调用,外部查询`，留空 = `20000,300` |
@@ -213,7 +214,7 @@ REST API 也接受同样的 `Authorization: Bearer` 令牌，方便写脚本。
 2. 把下面的规则贴进去，看右侧预览没问题就保存。
 3. 点 *View in Telegram*，拿到带 `rhash` 的链接 `https://t.me/iv?url=<店铺链接>&rhash=<…>`。
 
-在 Telegram 里发这种链接，预览上会出现 INSTANT VIEW 按钮。直接发店铺链接不会有这个按钮，除非模板提交给 Telegram 并被收录。
+把 rhash 填进 `wrangler.jsonc` 的 `TELEGRAM_IV_RHASH`，站点为「公开」时店铺页的 🔗 分享 就会分享这种链接。在 Telegram 里发这种链接，预览上会出现 INSTANT VIEW 按钮。直接发店铺链接不会有这个按钮，除非模板提交给 Telegram 并被收录。
 
 ```
 ~version: "2.1"

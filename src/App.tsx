@@ -38,7 +38,12 @@ export function App() {
   const [requestNote, setRequestNote] = useState<string | null>(null);
   const [pendingCount, setPendingCount] = useState(0);
   const [canView, setCanView] = useState<boolean | null>(null);
-  const [features, setFeatures] = useState({ google: false, devLogin: false, openMode: true });
+  const [features, setFeatures] = useState<{ google: boolean; devLogin: boolean; openMode: boolean; ivRhash: string | null }>({
+    google: false,
+    devLogin: false,
+    openMode: true,
+    ivRhash: null,
+  });
   const [places, setPlaces] = useState<PlaceSummary[] | null>(null);
   const [version, setVersion] = useState(0);
   const [filters, setFiltersState] = useState<Filters>({ query: "", verdict: null, area: null, genre: null });
@@ -285,6 +290,7 @@ export function App() {
           me={me}
           canPost={canPost}
           admin={!!access?.admin}
+          ivRhash={features.ivRhash}
           version={version}
           onChanged={changed}
           toast={toast}

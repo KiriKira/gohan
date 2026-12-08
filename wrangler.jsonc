@@ -48,6 +48,9 @@
     // Who can browse: "members" = only approved people (default), "public" = everyone.
     // This is just the default; admins can switch it any time in 设置 › 站点设置.
     "VIEW_MODE": "members",
+    // Telegram Instant View: the rhash of your template on instantview.telegram.org. When set (and the
+    // site is public), the share button shares t.me/iv links, which open as Instant View in Telegram.
+    "TELEGRAM_IV_RHASH": "71544ea0f18e09",
     // Set to "1" only for local development: enables /auth/dev fake login
     "DEV_LOGIN": "",
     // Daily quotas for API-token traffic (MCP + scripts), sized for the Workers free plan.

@@ -163,7 +163,7 @@ export const api = {
       user: User | null;
       access: Access | null;
       request: { note: string | null; requested_at: number | null } | null;
-      features: { google: boolean; devLogin: boolean; openMode: boolean };
+      features: { google: boolean; devLogin: boolean; openMode: boolean; ivRhash: string | null };
       viewMode: "public" | "members";
       canView: boolean;
     }>("GET", "/api/me"),
