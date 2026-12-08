@@ -28,6 +28,8 @@ import { burst, meter, usageToday, type Cost } from "./limits";
 import { HttpError, parseVerdict } from "./util";
 import { requestLang, tr } from "./i18n";
 import { pageResponse } from "./og";
+import { backfillAlts } from "./alt";
+import { BROWSER_CRON_MS } from "./links";
 
 const app = new Hono<AppEnv>();
 
@@ -228,7 +230,9 @@ api.post("/photos", requireUser, async (c) => {
   const width = Number(form.get("width")) || undefined;
   const height = Number(form.get("height")) || undefined;
   const viaToken = !!c.get("viaToken");
-  return c.json(await storePhoto(c.env, c.get("user")!, await file.arrayBuffer(), file.type, { width, height }, viaToken), 201);
+  const alt = form.get("alt");
+  const altData = alt && typeof alt !== "string" ? await alt.arrayBuffer() : undefined;
+  return c.json(await storePhoto(c.env, c.get("user")!, await file.arrayBuffer(), file.type, { width, height }, viaToken, altData), 201);
 });
 
 /** A one-time upload link (the MCP tool upload_photos hands these to agents). */
@@ -308,7 +312,14 @@ export default {
   // Hourly, in small batches: the free plan allows 50 external fetches and 10 ms CPU per run
   async scheduled(_event, env, ctx) {
     ctx.waitUntil(
-      Promise.all([refreshStaleRatings(env, 4), backfillAreas(env, 3), cleanup(env)]).catch((e) => console.error("cron", e)),
+      Promise.all([
+        // Browser Run allows one call every 10 s: ratings first, then WebP copies of agents' AVIF photos
+        refreshStaleRatings(env, 4).then(async () => {
+          await backfillAlts(env, BROWSER_CRON_MS);
+        }),
+        backfillAreas(env, 3),
+        cleanup(env),
+      ]).catch((e) => console.error("cron", e)),
     );
   },
 } satisfies ExportedHandler<Env>;

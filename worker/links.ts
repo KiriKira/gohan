@@ -485,8 +485,8 @@ async function cachePut(key: string, value: unknown, ttlSeconds: number) {
  * Workers Free allows 10 browser minutes a day and one quick action every 10 seconds: usage is
  * tracked in `settings` (stopping at 8 minutes) and calls are spaced out / retried once on 429.
  */
-const BROWSER_DAILY_MS = 8 * 60_000;
-const BROWSER_CRON_MS = 4 * 60_000;
+export const BROWSER_DAILY_MS = 8 * 60_000;
+export const BROWSER_CRON_MS = 4 * 60_000;
 const BROWSER_GAP_MS = 10_500;
 let lastBrowserCall = 0;
 
@@ -510,32 +510,26 @@ async function addBrowserUse(env: Env, ms: number) {
     .run();
 }
 
-async function browserContent(
+/**
+ * One Browser Run quick action, within the daily budget and spaced out (one every 10 s on the
+ * free plan), retried once on 429. Returns null when the budget is used up or the call failed.
+ */
+export async function browserAction(
   env: Env,
-  url: string,
   budgetMs: number,
-  allow?: BrowserRunResourceType[],
-): Promise<{ html: string; finalUrl?: string } | null> {
+  action: "content",
+  options: BrowserRunContentOptions,
+): Promise<Response | null> {
   if (!env.BROWSER) return null;
   if ((await browserUsed(env)) >= budgetMs) {
     console.warn("browser budget used up for today");
     return null;
   }
-  const resources = allow
-    ? { allowResourceTypes: allow }
-    : { rejectResourceTypes: ["image", "stylesheet", "font", "media", "script"] as BrowserRunResourceType[] };
   for (let attempt = 0; attempt < 2; attempt++) {
     const wait = lastBrowserCall + BROWSER_GAP_MS - Date.now();
     if (wait > 0) await sleep(wait);
     lastBrowserCall = Date.now();
-    const res = await env.BROWSER.quickAction("content", {
-      url,
-      setJavaScriptEnabled: false,
-      ...resources,
-      gotoOptions: { waitUntil: "domcontentloaded", timeout: 20_000 },
-      userAgent: BROWSER_UA,
-      setExtraHTTPHeaders: { "accept-language": "ja,en;q=0.8" },
-    });
+    const res = await env.BROWSER.quickAction(action, options);
     const used = Number(res.headers.get("x-browser-ms-used"));
     if (used > 0) await addBrowserUse(env, used);
     if (res.status === 429 && attempt === 0) {
@@ -547,10 +541,31 @@ async function browserContent(
       console.warn("browser", res.status, (await res.text()).slice(0, 300));
       return null;
     }
-    const data = (await res.json()) as { success: boolean; result?: string; meta?: { finalUrl?: string } };
-    return data.success && data.result ? { html: data.result, finalUrl: data.meta?.finalUrl } : null;
+    return res;
   }
   return null;
+}
+
+async function browserContent(
+  env: Env,
+  url: string,
+  budgetMs: number,
+  allow?: BrowserRunResourceType[],
+): Promise<{ html: string; finalUrl?: string } | null> {
+  const resources = allow
+    ? { allowResourceTypes: allow }
+    : { rejectResourceTypes: ["image", "stylesheet", "font", "media", "script"] as BrowserRunResourceType[] };
+  const res = await browserAction(env, budgetMs, "content", {
+    url,
+    setJavaScriptEnabled: false,
+    ...resources,
+    gotoOptions: { waitUntil: "domcontentloaded", timeout: 20_000 },
+    userAgent: BROWSER_UA,
+    setExtraHTTPHeaders: { "accept-language": "ja,en;q=0.8" },
+  });
+  if (!res) return null;
+  const data = (await res.json()) as { success: boolean; result?: string; meta?: { finalUrl?: string } };
+  return data.success && data.result ? { html: data.result, finalUrl: data.meta?.finalUrl } : null;
 }
 
 /** Loads a Tabelog page: plain fetch first (in case it works again), then Browser Run. */

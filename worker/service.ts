@@ -1,4 +1,5 @@
 import type { Env, User } from "./env";
+import { altKey, needsAlt } from "./alt";
 import { classifyLink, distanceM, extractUrl, freshRatings, resolveLinks, type LinkInfo } from "./links";
 import { HttpError, newId, now, parseVerdict, randomToken, sha256, type Verdict } from "./util";
 import { PREFECTURES, normalizeCity, normalizeText, parseJpAddress, regionOf } from "../shared/jp";
@@ -34,6 +35,8 @@ export interface PlaceSummary extends PlaceRow {
   verdict: Verdict | null;
   review_count: number;
   cover: string | null;
+  /** WebP copy of an AVIF cover, for browsers without AVIF */
+  cover_alt: string | null;
   last_activity: number;
 }
 
@@ -51,7 +54,9 @@ SELECT p.*,
   (SELECT COUNT(*) FROM reviews rr WHERE rr.place_id = p.id) AS review_count,
   (SELECT MAX(rr.created_at) FROM reviews rr WHERE rr.place_id = p.id) AS last_review_at,
   (SELECT ph.r2_key FROM photos ph JOIN reviews r2 ON r2.id = ph.review_id
-     WHERE r2.place_id = p.id ORDER BY r2.created_at DESC, r2.rowid DESC, ph.position LIMIT 1) AS cover
+     WHERE r2.place_id = p.id ORDER BY r2.created_at DESC, r2.rowid DESC, ph.position LIMIT 1) AS cover,
+  (SELECT ph.alt_key FROM photos ph JOIN reviews r2 ON r2.id = ph.review_id
+     WHERE r2.place_id = p.id ORDER BY r2.created_at DESC, r2.rowid DESC, ph.position LIMIT 1) AS cover_alt
 FROM places p
 LEFT JOIN latest l ON l.place_id = p.id AND l.rn = 1
 `;
@@ -64,13 +69,14 @@ function overallVerdict(c: Record<Verdict, number>): Verdict | null {
 }
 
 function toSummary(row: any): PlaceSummary {
-  const { c_must, c_ok, c_filler, c_bad, last_review_at, cover, ...rest } = row;
+  const { c_must, c_ok, c_filler, c_bad, last_review_at, cover, cover_alt, ...rest } = row;
   const counts = { must: c_must, ok: c_ok, filler: c_filler, bad: c_bad };
   return {
     ...rest,
     counts,
     verdict: overallVerdict(counts),
     cover: cover ? `/photos/${cover}` : null,
+    cover_alt: cover_alt ? `/photos/${cover_alt}` : null,
     last_activity: Math.max(last_review_at ?? 0, rest.created_at),
   };
 }
@@ -133,14 +139,20 @@ export async function getPlace(env: Env, id: string) {
        WHERE r.place_id = ?1 ORDER BY r.created_at DESC, r.rowid DESC`,
     ).bind(id),
     env.DB.prepare(
-      `SELECT ph.id, ph.review_id, ph.r2_key, ph.width, ph.height FROM photos ph
+      `SELECT ph.id, ph.review_id, ph.r2_key, ph.alt_key, ph.width, ph.height FROM photos ph
        JOIN reviews r ON r.id = ph.review_id WHERE r.place_id = ?1 ORDER BY ph.position`,
     ).bind(id),
   ]);
   const byReview = new Map<string, any[]>();
   for (const ph of photos as any[]) {
     const list = byReview.get(ph.review_id) ?? [];
-    list.push({ id: ph.id, url: `/photos/${ph.r2_key}`, width: ph.width, height: ph.height });
+    list.push({
+      id: ph.id,
+      url: `/photos/${ph.r2_key}`,
+      ...(ph.alt_key ? { alt: `/photos/${ph.alt_key}` } : {}),
+      width: ph.width,
+      height: ph.height,
+    });
     byReview.set(ph.review_id, list);
   }
   const creator = place.created_by
@@ -432,6 +444,8 @@ export async function storePhoto(
   dims?: { width?: number; height?: number },
   /** Uploaded by an agent or script (MCP, upload link, access token): the lower size limit applies */
   agent = false,
+  /** WebP copy of an AVIF photo, made by the web app for browsers without AVIF */
+  alt?: ArrayBuffer,
 ) {
   checkSize(data.byteLength, agent);
   const declared = contentType.split(";")[0].trim().toLowerCase();
@@ -439,9 +453,12 @@ export async function storePhoto(
   if (!type) throw new HttpError(415, "不是支持的图片格式（JPEG / PNG / WebP / AVIF / GIF / HEIC）");
   const id = newId(16);
   const key = `${user.id}/${id}.${IMAGE_EXT[type]}`;
-  await env.PHOTOS.put(key, data, { httpMetadata: { contentType: type, cacheControl: "public, max-age=31536000, immutable" } });
-  await env.DB.prepare("INSERT INTO photos (id, user_id, r2_key, width, height) VALUES (?1, ?2, ?3, ?4, ?5)")
-    .bind(id, user.id, key, dims?.width ?? null, dims?.height ?? null)
+  const meta = (t: string) => ({ httpMetadata: { contentType: t, cacheControl: "public, max-age=31536000, immutable" } });
+  // Copy: only for AVIF, only WebP, and no bigger than the photo itself would be allowed
+  const alt_key = alt && needsAlt(key) && sniffImage(alt) === "image/webp" && alt.byteLength <= MAX_PHOTO_BYTES ? altKey(key) : null;
+  await Promise.all([env.PHOTOS.put(key, data, meta(type)), alt_key ? env.PHOTOS.put(alt_key, alt!, meta("image/webp")) : null]);
+  await env.DB.prepare("INSERT INTO photos (id, user_id, r2_key, alt_key, width, height) VALUES (?1, ?2, ?3, ?4, ?5, ?6)")
+    .bind(id, user.id, key, alt_key, dims?.width ?? null, dims?.height ?? null)
     .run();
   return { id, url: `/photos/${key}` };
 }
@@ -589,7 +606,7 @@ export async function updateReview(
       env.DB.prepare("UPDATE photos SET review_id = ?1, position = ?2 WHERE id = ?3 AND user_id = ?4").bind(id, i, pid, user.id),
     ),
   ]);
-  if (removed.length) await env.PHOTOS.delete(removed.map((p) => p.r2_key));
+  if (removed.length) await env.PHOTOS.delete(removed.flatMap((p) => [p.r2_key, altKey(p.r2_key)]));
   await touch(env);
   return r.place_id;
 }
@@ -603,7 +620,7 @@ export async function deleteReview(env: Env, user: User, id: string) {
     env.DB.prepare("DELETE FROM photos WHERE review_id = ?1").bind(id),
     env.DB.prepare("DELETE FROM reviews WHERE id = ?1").bind(id),
   ]);
-  if (results.length) await env.PHOTOS.delete(results.map((p) => p.r2_key));
+  if (results.length) await env.PHOTOS.delete(results.flatMap((p) => [p.r2_key, altKey(p.r2_key)]));
   await touch(env);
 }
 
@@ -632,7 +649,7 @@ export async function deletePlace(env: Env, user: User, id: string, admin = fals
     env.DB.prepare("DELETE FROM reviews WHERE place_id = ?1").bind(id),
     env.DB.prepare("DELETE FROM places WHERE id = ?1").bind(id),
   ]);
-  for (let i = 0; i < results.length; i += 1000) await env.PHOTOS.delete(results.slice(i, i + 1000).map((p) => p.r2_key));
+  for (let i = 0; i < results.length; i += 500) await env.PHOTOS.delete(results.slice(i, i + 500).flatMap((p) => [p.r2_key, altKey(p.r2_key)]));
   await touch(env);
 }
 
@@ -672,7 +689,7 @@ export async function cleanup(env: Env) {
     .bind(now() - 3 * 86400)
     .all<{ id: string; r2_key: string }>();
   if (results.length) {
-    await env.PHOTOS.delete(results.map((p) => p.r2_key));
+    await env.PHOTOS.delete(results.flatMap((p) => [p.r2_key, altKey(p.r2_key)]));
     await env.DB.prepare(`DELETE FROM photos WHERE id IN (${results.map((_, i) => `?${i + 1}`).join(",")})`)
       .bind(...results.map((p) => p.id))
       .run();

@@ -1,6 +1,7 @@
 import type { Env } from "./env";
 import { getViewMode } from "./settings";
 import type { Verdict } from "./util";
+import { COMPATIBLE } from "./alt";
 
 /*
  * Link previews (Open Graph) for Telegram, Discord, iMessage & co.
@@ -23,11 +24,10 @@ export function isCrawler(req: Request): boolean {
   return CRAWLER.test(req.headers.get("user-agent") ?? "");
 }
 
+
 const SITE = "Go飯";
 const HOME_DESC = "朋友们在日本吃过的店：🔥必吃 / 👌可吃 / 🍙果腹 / 💩拉完了";
 const VERDICT: Record<Verdict, string> = { must: "🔥 必吃", ok: "👌 可吃", filler: "🍙 果腹", bad: "💩 拉完了" };
-// Telegram and most crawlers can't show AVIF; Tabelog photos are JPEG
-const PREVIEWABLE = /\.(jpe?g|png|webp|gif)$/i;
 
 interface Meta {
   title: string;
@@ -112,7 +112,7 @@ async function placeMeta(env: Env, id: string, url: URL): Promise<Partial<Meta>>
        FROM reviews r JOIN users u ON u.id = r.user_id WHERE r.place_id = ?1 ORDER BY r.created_at DESC LIMIT 50`,
     ).bind(id),
     env.DB.prepare(
-      `SELECT ph.review_id, ph.r2_key FROM photos ph JOIN reviews r ON r.id = ph.review_id
+      `SELECT ph.review_id, ph.r2_key, ph.alt_key FROM photos ph JOIN reviews r ON r.id = ph.review_id
        WHERE r.place_id = ?1 ORDER BY r.created_at DESC, ph.position LIMIT 100`,
     ).bind(id),
   ]) as [D1Result<any>, D1Result<any>];
@@ -136,14 +136,17 @@ async function placeMeta(env: Env, id: string, url: URL): Promise<Partial<Meta>>
     .join(" ｜ ") || HOME_DESC;
 
   const photoUrl = (key: string) => new URL(`/photos/${key.split("/").map(encodeURIComponent).join("/")}`, url).href;
+  // Telegram can't show AVIF: those go through their WebP copy, or become a link until it exists
+  const shareable = (p: any): string | null =>
+    COMPATIBLE.test(p.r2_key) ? photoUrl(p.r2_key) : p.alt_key ? photoUrl(p.alt_key) : null;
   if (!meta.image) {
-    const p = photos.find((x) => PREVIEWABLE.test(x.r2_key));
-    if (p) meta.image = photoUrl(p.r2_key);
+    const first = photos.map(shareable).find(Boolean);
+    if (first) meta.image = first;
   }
 
-  const byReview = new Map<string, string[]>();
-  for (const p of photos) byReview.set(p.review_id, [...(byReview.get(p.review_id) ?? []), photoUrl(p.r2_key)]);
-  meta.article = renderArticle(place, meta.image, [tally, facts].filter(Boolean).join(" ｜ "), reviews, byReview);
+  const byReview = new Map<string, (string | null)[]>();
+  for (const p of photos) byReview.set(p.review_id, [...(byReview.get(p.review_id) ?? []), shareable(p)]);
+  meta.article = renderArticle(place, meta.image, [tally, facts].filter(Boolean).join(" ｜ "), reviews, byReview, pageUrl);
   return meta;
 }
 
@@ -156,7 +159,8 @@ function renderArticle(
   image: string | undefined,
   summary: string,
   reviews: any[],
-  photos: Map<string, string[]>,
+  photos: Map<string, (string | null)[]>,
+  pageUrl: string,
 ): string {
   const day = (s: number) => new Date(s * 1000).toISOString().slice(0, 10);
   const links = [
@@ -167,7 +171,13 @@ function renderArticle(
     .join(" · ");
   const items = reviews
     .map((r) => {
-      const imgs = (photos.get(r.id) ?? []).map((src) => `<figure><img src="${esc(src)}"></figure>`).join("");
+      // Photos without a WebP copy yet (Instant View can't load AVIF) become a link to the site
+      const all = photos.get(r.id) ?? [];
+      const shown = all.filter((src): src is string => !!src);
+      const hidden = all.length - shown.length;
+      const imgs =
+        shown.map((src) => `<figure><img src="${esc(src)}"></figure>`).join("") +
+        (hidden ? `<p><a href="${esc(pageUrl)}">📷 ${shown.length ? "还有 " : ""}${hidden} 张照片，在 Go飯 上看</a></p>` : "");
       const head = [r.verdict ? VERDICT[r.verdict as Verdict] : "", esc(r.user_name), day(r.created_at)].filter(Boolean).join(" · ");
       const body = r.body?.trim() ? esc(r.body.trim()).replace(/\n/g, "<br>") : "";
       return `<section class="review"><h3>${head}</h3>${body ? `<p>${body}</p>` : ""}${imgs}</section>`;

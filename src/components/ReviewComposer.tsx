@@ -49,7 +49,7 @@ export function ReviewComposer({
         setOriginal(r);
         setVerdict(r.verdict);
         setBody(r.body);
-        setUploads(r.photos.map((ph) => ({ key: ph.id, preview: ph.url, id: ph.id })));
+        setUploads(r.photos.map((ph) => ({ key: ph.id, preview: ph.alt ?? ph.url, id: ph.id })));
       })
       .catch((e) => toast(e.message));
     return () => {
@@ -66,9 +66,10 @@ export function ReviewComposer({
       setUploads((u) => [...u, { key, preview }]);
       (async () => {
         try {
-          const { blob, width, height } = await compressImage(file);
+          const { blob, alt, width, height } = await compressImage(file);
           const form = new FormData();
           form.set("file", blob, file.name);
+          if (alt) form.set("alt", alt, "alt.webp");
           if (width) form.set("width", String(width));
           if (height) form.set("height", String(height));
           const res = await api.uploadPhoto(form);
