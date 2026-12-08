@@ -143,7 +143,7 @@ async function placeMeta(env: Env, id: string, url: URL): Promise<Partial<Meta>>
 
   const byReview = new Map<string, string[]>();
   for (const p of photos) byReview.set(p.review_id, [...(byReview.get(p.review_id) ?? []), photoUrl(p.r2_key)]);
-  meta.article = renderArticle(place, meta.image, [tally, facts].filter(Boolean).join(" ｜ "), reviews, byReview);
+  meta.article = renderArticle(place, meta.image, [tally, facts].filter(Boolean).join(" ｜ "), reviews, byReview, pageUrl);
   return meta;
 }
 
@@ -157,6 +157,7 @@ function renderArticle(
   summary: string,
   reviews: any[],
   photos: Map<string, string[]>,
+  pageUrl: string,
 ): string {
   const day = (s: number) => new Date(s * 1000).toISOString().slice(0, 10);
   const links = [
@@ -167,7 +168,13 @@ function renderArticle(
     .join(" · ");
   const items = reviews
     .map((r) => {
-      const imgs = (photos.get(r.id) ?? []).map((src) => `<figure><img src="${esc(src)}"></figure>`).join("");
+      // Instant View can't load AVIF (nor can Cloudflare convert it off Enterprise): link those instead
+      const all = photos.get(r.id) ?? [];
+      const shown = all.filter((src) => PREVIEWABLE.test(src));
+      const hidden = all.length - shown.length;
+      const imgs =
+        shown.map((src) => `<figure><img src="${esc(src)}"></figure>`).join("") +
+        (hidden ? `<p><a href="${esc(pageUrl)}">📷 ${shown.length ? "还有 " : ""}${hidden} 张照片，在 Go飯 上看</a></p>` : "");
       const head = [r.verdict ? VERDICT[r.verdict as Verdict] : "", esc(r.user_name), day(r.created_at)].filter(Boolean).join(" · ");
       const body = r.body?.trim() ? esc(r.body.trim()).replace(/\n/g, "<br>") : "";
       return `<section class="review"><h3>${head}</h3>${body ? `<p>${body}</p>` : ""}${imgs}</section>`;
