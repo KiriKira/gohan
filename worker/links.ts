@@ -229,8 +229,19 @@ export interface PlaceCandidate {
   lat?: number;
   lng?: number;
   google_url?: string;
+  /** From the API's googleMapsUri; matches maps.google.com/?cid=… links */
+  cid?: string;
   google_rating: number | null;
   google_count: number | null;
+}
+
+/**
+ * The one form we store for a Google place, whatever link was pasted (share links, ?cid=,
+ * /maps/search/?query=, /maps/place/…): Google's documented Maps URL, which opens the exact
+ * place on the web and in the app. https://developers.google.com/maps/documentation/urls/get-started
+ */
+export function googlePlaceUrl(name: string | undefined, placeId: string) {
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(name || "place")}&query_place_id=${encodeURIComponent(placeId)}`;
 }
 
 function fromGPlace(p: GPlace): PlaceCandidate {
@@ -247,7 +258,8 @@ function fromGPlace(p: GPlace): PlaceCandidate {
     genre: p.primaryTypeDisplayName?.text,
     lat: p.location?.latitude,
     lng: p.location?.longitude,
-    google_url: p.googleMapsUri,
+    google_url: googlePlaceUrl(p.displayName?.text, p.id),
+    cid: cidOf(p.googleMapsUri),
     google_rating: p.rating ?? null,
     google_count: p.userRatingCount ?? null,
   };
@@ -343,7 +355,7 @@ async function searchMatching(
 ): Promise<PlaceCandidate | undefined> {
   const found = await googleSearch(env, query, near, cid ? 5 : 1);
   if (cid) {
-    const exact = found.find((c) => cidOf(c.google_url) === cid);
+    const exact = found.find((c) => c.cid === cid);
     if (exact) return exact;
   }
   return found[0];
@@ -379,7 +391,7 @@ async function resolveGoogle(env: Env, raw: string, info: LinkInfo, knownPlaceId
   // and only accept the exact CID, or (without one) a result right next to the known spot
   if (!cand && !parsed.placeId && !parsed.query && hint.name) {
     const c = await searchMatching(env, hint.name, near, parsed.cid);
-    const ok = parsed.cid ? cidOf(c?.google_url) === parsed.cid : !!c && !!near && distanceM(near, c) < 300;
+    const ok = parsed.cid ? c?.cid === parsed.cid : !!c && !!near && distanceM(near, c) < 300;
     if (c && ok) cand = c;
   }
   if (!cand) {

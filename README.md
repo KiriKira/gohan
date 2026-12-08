@@ -255,6 +255,7 @@ migrations/    D1 schema
 - 「仅成员」能让被刷时每个请求都很便宜（不碰 D1/R2），但请求仍会计入 Worker 调用次数。想在 Worker 之前就挡住，请绑定自定义域名并在 Cloudflare 后台加一条 **WAF 速率限制规则**（例如对 `/api/*` 每 IP 每分钟 60 次）。前端静态文件不经过 Worker，不计次数；`/` 和 `/p/*` 会先进 Worker：浏览器的请求直接转给静态文件，只有爬虫的请求才查 D1。
 - 食べログ 没有公开 API，评分靠解析店铺页面。它会对 Cloudflare 的直接请求返回 403，所以 Worker 先直连、失败后用 Browser Run（`browser` 绑定，免费版可用，无需额外配置）。浏览器额度用完、被限流或页面改版时，会保留上一次的评分并稍后重试。
 - 只贴 Google 链接时，会用 Places API 给出的店名去搜 食べログ（一次搜索页，搜索结果里已经有评分），名字互相包含才算同一家；连锁店有多家分店时，按 Google 地址里的町名 / 区名（如「上野」→「上野広小路店」「上野御徒町駅」）挑，还分不清就把候选列出来让人选。只贴 食べログ 时反过来，在店铺坐标 300 m 内搜 Google。
-- Google 链接支持：浏览器地址栏里的 `google.com/maps/place/店名/@纬度,经度…`、App「分享」得到的 `maps.app.goo.gl/…`、`?q=店名` / `?query=…&query_place_id=…` 这类链接。短链接先由 Worker 带浏览器导航头展开，Google 不给跳转时再用 Browser Run 打开取最终地址。Worker 只展开短链接，不会去加载 Google Maps 页面本身（Google 会把数据中心来的请求跳到同意页 / 验证页），店名和坐标直接从链接里读，再用 Places API 搜索拿到评分。只有 `?cid=` 的链接读不出店名，这时请换成分享链接或直接搜店名。
+- Google 链接支持：浏览器地址栏里的 `google.com/maps/place/店名/@纬度,经度…`、App「分享」得到的 `maps.app.goo.gl/…`、`?q=店名` / `?query=…&query_place_id=…` 这类链接。短链接先由 Worker 带浏览器导航头展开，Google 不给跳转时再用 Browser Run 打开取最终地址。Worker 只展开短链接，不会去加载 Google Maps 页面本身（Google 会把数据中心来的请求跳到同意页 / 验证页），店名和坐标直接从链接里读，再用 Places API 搜索拿到评分。`?cid=` 链接里没有店名：添加时用填的店名、编辑时用店铺现有的名字和坐标去搜，只认 cid 完全一致的结果。
+- 不管贴的是哪种 Google 链接，解析到 Google 店铺后一律存成官方的统一格式 `https://www.google.com/maps/search/?api=1&query=店名&query_place_id=…`（网页和 App 都能直接打开那家店）。解析失败时先存原链接；之后点「刷新评分」或每小时的 Cron 会用店名和坐标再解析一次（离店铺超过 500 米、或已属于别的店的结果不要），成功后换成统一格式。食べログ 链接一律存成店铺首页 `https://tabelog.com/…/数字/`。
 - 评分刷新是每小时一次 Cron，每次刷新最旧的 4 家（6 天以内刷新过的跳过），一天最多覆盖约 96 家。
 - 店铺的都道府県 / 市区町村 优先从 Google、食べログ 或地址里解析，都没有时才用 OpenStreetMap Nominatim 按坐标反查（每秒最多 1 次）。旧数据会在 Cron 和首页加载时逐步自动补全。
