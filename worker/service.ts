@@ -447,7 +447,7 @@ export async function backfillGooglePlaceIds(env: Env, batch = 20) {
 /** Cron: refresh the stalest ratings (Tabelog is polite-rate-limited by keeping batches small). */
 export async function refreshStaleRatings(env: Env, batch = 4) {
   const { results } = await env.DB.prepare(
-    `SELECT id FROM places WHERE (google_place_id IS NOT NULL OR google_url IS NOT NULL OR tabelog_url IS NOT NULL)
+    `SELECT id FROM places WHERE (google_place_id IS NOT NULL OR tabelog_url IS NOT NULL)
        AND COALESCE(ratings_updated_at, 0) < ?1 ORDER BY COALESCE(ratings_updated_at, 0) LIMIT ?2`,
   )
     .bind(now() - 6 * 86400, batch)

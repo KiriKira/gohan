@@ -929,7 +929,8 @@ export async function freshRatings(
     tabelog_image?: string;
   } = {};
   if (!place.google_place_id && place.google_url) {
-    Object.assign(out, await reresolveGoogle(env, place));
+    // Only on a manual refresh: the cron leaves these to backfillGooglePlaceIds (once a week each)
+    if (!opts.cron) Object.assign(out, await reresolveGoogle(env, place));
   } else if (place.google_place_id) {
     const d = await googleDetails(env, place.google_place_id, ["rating", "userRatingCount"]).catch((e) => {
       console.warn("google refresh", e);
