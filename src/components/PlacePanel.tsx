@@ -95,9 +95,6 @@ export function PlacePanel({ id, me, canPost, admin, version, onChanged, toast, 
           ←
         </button>
         <div className="grow" />
-        <button className="icon-btn" onClick={share} aria-label={t("分享")} title={t("分享")}>
-          ⤴
-        </button>
         {canEdit && (
           <button className="icon-btn" onClick={() => setEditing((x) => !x)} aria-label={t("编辑店铺信息")} title={t("编辑店铺信息")}>
             ✎
@@ -169,6 +166,9 @@ export function PlacePanel({ id, me, canPost, admin, version, onChanged, toast, 
             <a className="btn" href={directions} target="_blank" rel="noreferrer">
               {t("🧭 导航")}
             </a>
+            <button className="btn" onClick={share}>
+              {t("🔗 分享")}
+            </button>
             {(place.google_place_id || place.tabelog_url) && canPost && (
               <button className="btn" onClick={refresh} disabled={busy}>
                 {busy ? t("更新中…") : t("↻ 刷新评分")}

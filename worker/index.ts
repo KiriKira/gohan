@@ -27,6 +27,7 @@ import {
 import { burst, meter, usageToday, type Cost } from "./limits";
 import { HttpError, parseVerdict } from "./util";
 import { requestLang, tr } from "./i18n";
+import { pageResponse } from "./og";
 
 const app = new Hono<AppEnv>();
 
@@ -298,7 +299,12 @@ app.route("/api", api);
 app.all("/api/*", (c) => c.json({ error: "Not found" }, 404));
 
 export default {
-  fetch: app.fetch,
+  fetch(req, env, ctx) {
+    // The app's own pages: link-preview crawlers get og:* tags filled in, browsers the static file
+    const path = new URL(req.url).pathname;
+    if (path === "/" || path.startsWith("/p/")) return pageResponse(req, env);
+    return app.fetch(req, env, ctx);
+  },
   // Hourly, in small batches: the free plan allows 50 external fetches and 10 ms CPU per run
   async scheduled(_event, env, ctx) {
     ctx.waitUntil(
