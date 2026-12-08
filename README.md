@@ -92,6 +92,7 @@ npx wrangler login
 3. **Google 评分（推荐）**
    - 在 Google Cloud 启用 **Places API (New)**，建一个只允许 Places API 的 key。
    - `npx wrangler secret put GOOGLE_MAPS_API_KEY`
+   - 可选：`npx wrangler secret put GOOGLE_MAPS_API_KEY_FALLBACK` 放第二个 key。第一个 key 被限流或额度用完（429/403）时自动换用第二个，被限流的 key 歇 1 分钟再试。
    - 没有 key 也能用：仍会从链接里解析店名和坐标，只是没有 Google 评分和搜索。
 
 4. **上线**
@@ -132,7 +133,7 @@ npx wrangler login
 | `TOKEN_DAILY_QUOTA` | 每人每天令牌额度 `调用,写入,照片,外部查询`，留空 = `1000,300,200,100`；管理员是 3 倍 |
 | `TOKEN_GLOBAL_QUOTA` | 全站每天令牌额度 `调用,外部查询`，留空 = `20000,300` |
 
-Secrets（`npx wrangler secret put <名字>`）：`TELEGRAM_CLIENT_SECRET`、`TELEGRAM_BOT_TOKEN`、`GOOGLE_MAPS_API_KEY`（可选）。
+Secrets（`npx wrangler secret put <名字>`）：`TELEGRAM_CLIENT_SECRET`、`TELEGRAM_BOT_TOKEN`、`GOOGLE_MAPS_API_KEY`、`GOOGLE_MAPS_API_KEY_FALLBACK`（都可选）。
 
 ### 自动部署（Workers Builds）
 
