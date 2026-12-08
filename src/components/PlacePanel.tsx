@@ -172,7 +172,7 @@ export function PlacePanel({ id, me, canPost, admin, version, onChanged, toast, 
             <button className="btn" onClick={share}>
               {t("🔗 分享")}
             </button>
-            {(place.google_place_id || place.tabelog_url) && canPost && (
+            {(place.google_place_id || place.google_url || place.tabelog_url) && canPost && (
               <button className="btn" onClick={refresh} disabled={busy}>
                 {busy ? t("更新中…") : t("↻ 刷新评分")}
               </button>

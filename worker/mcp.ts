@@ -59,7 +59,7 @@ const TOOLS = [
   },
   {
     name: "search_google_places",
-    description: "Find a restaurant on Google Maps by name/keywords (needs the server's Google API key). Pass the returned google_place_id to add_place.",
+    description: "Find a restaurant on Google Maps by name/keywords (needs the server's Google API key). Pass the returned google_place_id to add_place (or update_place); its google_url is only for people to click.",
     inputSchema: {
       type: "object",
       properties: { query: { type: "string", description: "e.g. '一蘭 渋谷' or 'ramen near Shinjuku station'" } },
@@ -97,6 +97,7 @@ const TOOLS = [
         place_id: { type: "string" },
         name: { type: "string" },
         google_maps_url: { type: "string" },
+        google_place_id: { type: "string", description: "From search_google_places: the most reliable way to attach the Google place" },
         tabelog_url: { type: "string" },
         address: { type: "string" },
         prefecture: { type: "string" },
@@ -329,6 +330,7 @@ async function callTool(env: Env, me: Me, origin: string, name: string, args: an
           area: args.area,
           genre: args.genre,
           google_url: args.google_maps_url ?? args.google_url,
+          google_place_id: args.google_place_id,
           tabelog_url: args.tabelog_url,
         },
         me.admin,
