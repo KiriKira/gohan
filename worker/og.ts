@@ -1,6 +1,8 @@
 import type { Env } from "./env";
 import { getViewMode } from "./settings";
 import type { Verdict } from "./util";
+import { BROWSER_DAILY_MS } from "./links";
+import { convertPreviews, PREVIEW_BATCH, PREVIEWABLE, previewKey, queuePreviews } from "./preview";
 
 /*
  * Link previews (Open Graph) for Telegram, Discord, iMessage & co.
@@ -23,11 +25,14 @@ export function isCrawler(req: Request): boolean {
   return CRAWLER.test(req.headers.get("user-agent") ?? "");
 }
 
+/** Only Telegram (link preview / Instant View) gets AVIF photos converted on demand */
+const isTelegram = (req: Request) => /telegram/i.test(req.headers.get("user-agent") ?? "");
+
 const SITE = "Go飯";
 const HOME_DESC = "朋友们在日本吃过的店：🔥必吃 / 👌可吃 / 🍙果腹 / 💩拉完了";
 const VERDICT: Record<Verdict, string> = { must: "🔥 必吃", ok: "👌 可吃", filler: "🍙 果腹", bad: "💩 拉完了" };
-// Telegram and most crawlers can't show AVIF; Tabelog photos are JPEG
-const PREVIEWABLE = /\.(jpe?g|png|webp|gif)$/i;
+/** How long a crawler waits for photos to be converted before the page goes out without them */
+const CONVERT_WAIT_MS = 7_000;
 
 interface Meta {
   title: string;
@@ -40,7 +45,7 @@ interface Meta {
 }
 
 /** Serves `/` and `/p/:id`. */
-export async function pageResponse(req: Request, env: Env): Promise<Response> {
+export async function pageResponse(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   const url = new URL(req.url);
   const shell = await env.ASSETS.fetch(new Request(new URL("/", url), req));
   if (!isCrawler(req) || req.method !== "GET" || !shell.headers.get("content-type")?.includes("text/html")) return shell;
@@ -55,7 +60,7 @@ export async function pageResponse(req: Request, env: Env): Promise<Response> {
   const id = url.pathname.match(/^\/p\/([\w-]{1,40})\/?$/)?.[1];
   if (id) {
     try {
-      Object.assign(meta, await placeMeta(env, id, url));
+      Object.assign(meta, await placeMeta(env, ctx, id, url, isTelegram(req)));
     } catch (e) {
       console.error("og", e);
     }
@@ -83,7 +88,7 @@ export async function pageResponse(req: Request, env: Env): Promise<Response> {
   return new Response(res.body, { status: 200, headers });
 }
 
-async function placeMeta(env: Env, id: string, url: URL): Promise<Partial<Meta>> {
+async function placeMeta(env: Env, ctx: ExecutionContext, id: string, url: URL, convert: boolean): Promise<Partial<Meta>> {
   const place = await env.DB.prepare(
     `SELECT id, name, genre, area, prefecture, address, google_rating, google_count, tabelog_rating, tabelog_count,
             tabelog_image, tabelog_url, google_url
@@ -112,7 +117,7 @@ async function placeMeta(env: Env, id: string, url: URL): Promise<Partial<Meta>>
        FROM reviews r JOIN users u ON u.id = r.user_id WHERE r.place_id = ?1 ORDER BY r.created_at DESC LIMIT 50`,
     ).bind(id),
     env.DB.prepare(
-      `SELECT ph.review_id, ph.r2_key FROM photos ph JOIN reviews r ON r.id = ph.review_id
+      `SELECT ph.id, ph.review_id, ph.r2_key, ph.preview FROM photos ph JOIN reviews r ON r.id = ph.review_id
        WHERE r.place_id = ?1 ORDER BY r.created_at DESC, ph.position LIMIT 100`,
     ).bind(id),
   ]) as [D1Result<any>, D1Result<any>];
@@ -135,14 +140,29 @@ async function placeMeta(env: Env, id: string, url: URL): Promise<Partial<Meta>>
     .filter(Boolean)
     .join(" ｜ ") || HOME_DESC;
 
-  const photoUrl = (key: string) => new URL(`/photos/${key.split("/").map(encodeURIComponent).join("/")}`, url).href;
-  if (!meta.image) {
-    const p = photos.find((x) => PREVIEWABLE.test(x.r2_key));
-    if (p) meta.image = photoUrl(p.r2_key);
+  // AVIF / WebP photos are shown through their JPEG copy. When Telegram asks for the page, missing
+  // copies are made: one batch now (waited for briefly), the rest queued for the hourly cron.
+  const pending = convert ? photos.filter((p) => !PREVIEWABLE.test(p.r2_key) && (p.preview === 0 || p.preview === 3)) : [];
+  if (pending.length) {
+    const job = convertPreviews(env, pending, BROWSER_DAILY_MS);
+    const later = pending.slice(PREVIEW_BATCH).filter((p) => p.preview === 0);
+    ctx.waitUntil(
+      Promise.all([job, later.length ? queuePreviews(env, later.map((p) => p.id)) : null]).catch((e) => console.error("preview", e)),
+    );
+    const done = await Promise.race([job.catch(() => [] as string[]), new Promise<string[]>((r) => setTimeout(() => r([]), CONVERT_WAIT_MS))]);
+    for (const p of photos) if (done.includes(p.id)) p.preview = 1;
   }
 
-  const byReview = new Map<string, string[]>();
-  for (const p of photos) byReview.set(p.review_id, [...(byReview.get(p.review_id) ?? []), photoUrl(p.r2_key)]);
+  const photoUrl = (key: string) => new URL(`/photos/${key.split("/").map(encodeURIComponent).join("/")}`, url).href;
+  const shareable = (p: any): string | null =>
+    PREVIEWABLE.test(p.r2_key) ? photoUrl(p.r2_key) : p.preview === 1 ? photoUrl(previewKey(p.r2_key)) : null;
+  if (!meta.image) {
+    const first = photos.map(shareable).find(Boolean);
+    if (first) meta.image = first;
+  }
+
+  const byReview = new Map<string, (string | null)[]>();
+  for (const p of photos) byReview.set(p.review_id, [...(byReview.get(p.review_id) ?? []), shareable(p)]);
   meta.article = renderArticle(place, meta.image, [tally, facts].filter(Boolean).join(" ｜ "), reviews, byReview, pageUrl);
   return meta;
 }
@@ -156,7 +176,7 @@ function renderArticle(
   image: string | undefined,
   summary: string,
   reviews: any[],
-  photos: Map<string, string[]>,
+  photos: Map<string, (string | null)[]>,
   pageUrl: string,
 ): string {
   const day = (s: number) => new Date(s * 1000).toISOString().slice(0, 10);
@@ -168,9 +188,9 @@ function renderArticle(
     .join(" · ");
   const items = reviews
     .map((r) => {
-      // Instant View can't load AVIF (nor can Cloudflare convert it off Enterprise): link those instead
+      // Photos without a JPEG copy yet (Instant View can't load AVIF) become a link to the site
       const all = photos.get(r.id) ?? [];
-      const shown = all.filter((src) => PREVIEWABLE.test(src));
+      const shown = all.filter((src): src is string => !!src);
       const hidden = all.length - shown.length;
       const imgs =
         shown.map((src) => `<figure><img src="${esc(src)}"></figure>`).join("") +

@@ -193,14 +193,21 @@ REST API 也接受同样的 `Authorization: Bearer` 令牌，方便写脚本。
 
 - 首页：标题、简介和 `public/og.png`。
 - 店铺：店名，类型 · 地区，食べログ / Google 评分，图用食べログ 的店铺照片。
-- 站点为「公开」时，再加上朋友们的评价分布和最新一条点评的摘录。没有食べログ 照片时，用朋友上传的 JPEG/PNG/WebP 照片（AVIF 预览不支持，跳过）。
+- 站点为「公开」时，再加上朋友们的评价分布和最新一条点评的摘录。没有食べログ 照片时，用朋友上传的照片。
 - 「仅成员」模式下只出现本来就公开的信息：朋友的评价、点评和照片都不会出现在预览里。
 
 只有爬虫（按 User-Agent 识别）的请求会让 Worker 查 D1 并改写页面。浏览器拿到的还是原来的静态 `index.html`。
 
 ### Telegram Instant View（可选，仅「公开」模式）
 
-站点为「公开」时，给爬虫的店铺页里还有一段隐藏的 `<article id="gohan-iv">`：店名、封面、评分、地址、链接，以及全部点评和照片。Instant View 要用 Telegram 账号在 <https://instantview.telegram.org/> 建模板：
+站点为「公开」时，给爬虫的店铺页里还有一段隐藏的 `<article id="gohan-iv">`：店名、封面、评分、地址、链接，以及全部点评和照片。
+
+Telegram 显示不了 AVIF，Cloudflare Images 也只在 Enterprise 套餐才接受 AVIF 输入，所以照片的 JPEG 副本由 Browser Run 里的 Chrome 生成：
+
+- 每次一批 4 张，存进 R2 的 `jpg/<原 key>.jpg`，永久保留。
+- 只有 Telegram 的爬虫来取某家店时才转换这家的照片：当场做一批，最多等 7 秒；剩下的排队，由每小时的 cron 每次做一批。
+- 用的是每天 Browser Run 额度里的时间。
+- 还没转换好的照片在 Instant View 里显示为「📷 N 张照片，在 Go飯 上看」的链接。Instant View 要用 Telegram 账号在 <https://instantview.telegram.org/> 建模板：
 
 1. 打开 *My Templates*，输入任意一个店铺链接，例如 `https://gohan.openkiri.zip/p/xxxx`。
 2. 把下面的规则贴进去，看右侧预览没问题就保存。
@@ -231,6 +238,7 @@ worker/        Cloudflare Worker
   webhook.ts   Telegram webhook：审批按钮、/chatid
   settings.ts  站点设置（浏览权限开关）
   og.ts        链接预览（Open Graph）与 Instant View 用的 HTML
+  preview.ts   照片的 JPEG 副本（Browser Run 转换，给 Telegram 用）
   links.ts     Google / 食べログ 链接解析与评分
   geocode.ts   Nominatim 反向地理编码（坐标 → 都道府県 / 市区町村）
   service.ts   店铺 / 点评 / 照片业务逻辑（REST 与 MCP 共用）

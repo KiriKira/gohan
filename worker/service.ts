@@ -1,4 +1,5 @@
 import type { Env, User } from "./env";
+import { previewKey } from "./preview";
 import { classifyLink, distanceM, extractUrl, freshRatings, resolveLinks, type LinkInfo } from "./links";
 import { HttpError, newId, now, parseVerdict, randomToken, sha256, type Verdict } from "./util";
 import { PREFECTURES, normalizeCity, normalizeText, parseJpAddress, regionOf } from "../shared/jp";
@@ -589,7 +590,7 @@ export async function updateReview(
       env.DB.prepare("UPDATE photos SET review_id = ?1, position = ?2 WHERE id = ?3 AND user_id = ?4").bind(id, i, pid, user.id),
     ),
   ]);
-  if (removed.length) await env.PHOTOS.delete(removed.map((p) => p.r2_key));
+  if (removed.length) await env.PHOTOS.delete(removed.flatMap((p) => [p.r2_key, previewKey(p.r2_key)]));
   await touch(env);
   return r.place_id;
 }
@@ -603,7 +604,7 @@ export async function deleteReview(env: Env, user: User, id: string) {
     env.DB.prepare("DELETE FROM photos WHERE review_id = ?1").bind(id),
     env.DB.prepare("DELETE FROM reviews WHERE id = ?1").bind(id),
   ]);
-  if (results.length) await env.PHOTOS.delete(results.map((p) => p.r2_key));
+  if (results.length) await env.PHOTOS.delete(results.flatMap((p) => [p.r2_key, previewKey(p.r2_key)]));
   await touch(env);
 }
 
@@ -632,7 +633,7 @@ export async function deletePlace(env: Env, user: User, id: string, admin = fals
     env.DB.prepare("DELETE FROM reviews WHERE place_id = ?1").bind(id),
     env.DB.prepare("DELETE FROM places WHERE id = ?1").bind(id),
   ]);
-  for (let i = 0; i < results.length; i += 1000) await env.PHOTOS.delete(results.slice(i, i + 1000).map((p) => p.r2_key));
+  for (let i = 0; i < results.length; i += 500) await env.PHOTOS.delete(results.slice(i, i + 500).flatMap((p) => [p.r2_key, previewKey(p.r2_key)]));
   await touch(env);
 }
 
@@ -672,7 +673,7 @@ export async function cleanup(env: Env) {
     .bind(now() - 3 * 86400)
     .all<{ id: string; r2_key: string }>();
   if (results.length) {
-    await env.PHOTOS.delete(results.map((p) => p.r2_key));
+    await env.PHOTOS.delete(results.flatMap((p) => [p.r2_key, previewKey(p.r2_key)]));
     await env.DB.prepare(`DELETE FROM photos WHERE id IN (${results.map((_, i) => `?${i + 1}`).join(",")})`)
       .bind(...results.map((p) => p.id))
       .run();

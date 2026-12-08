@@ -28,6 +28,8 @@ import { burst, meter, usageToday, type Cost } from "./limits";
 import { HttpError, parseVerdict } from "./util";
 import { requestLang, tr } from "./i18n";
 import { pageResponse } from "./og";
+import { backfillPreviews } from "./preview";
+import { BROWSER_CRON_MS } from "./links";
 
 const app = new Hono<AppEnv>();
 
@@ -302,13 +304,20 @@ export default {
   fetch(req, env, ctx) {
     // The app's own pages: link-preview crawlers get og:* tags filled in, browsers the static file
     const path = new URL(req.url).pathname;
-    if (path === "/" || path.startsWith("/p/")) return pageResponse(req, env);
+    if (path === "/" || path.startsWith("/p/")) return pageResponse(req, env, ctx);
     return app.fetch(req, env, ctx);
   },
   // Hourly, in small batches: the free plan allows 50 external fetches and 10 ms CPU per run
   async scheduled(_event, env, ctx) {
     ctx.waitUntil(
-      Promise.all([refreshStaleRatings(env, 4), backfillAreas(env, 3), cleanup(env)]).catch((e) => console.error("cron", e)),
+      Promise.all([
+        // Browser Run allows one call every 10 s: ratings first, then queued JPEG copies (public mode only)
+        refreshStaleRatings(env, 4).then(async () => {
+          if ((await getViewMode(env)) === "public") await backfillPreviews(env, BROWSER_CRON_MS);
+        }),
+        backfillAreas(env, 3),
+        cleanup(env),
+      ]).catch((e) => console.error("cron", e)),
     );
   },
 } satisfies ExportedHandler<Env>;
