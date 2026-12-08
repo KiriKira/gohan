@@ -187,6 +187,39 @@ claude mcp add --transport http gohan https://<你的域名>/mcp --header "Autho
 
 REST API 也接受同样的 `Authorization: Bearer` 令牌，方便写脚本。
 
+## 链接预览（Telegram 等）
+
+分享首页或店铺链接（`/p/<id>`）时，Telegram、Discord、iMessage 等会显示带图的预览卡片（Open Graph）。
+
+- 首页：标题、简介和 `public/og.png`。
+- 店铺：店名，类型 · 地区，食べログ / Google 评分，图用食べログ 的店铺照片。
+- 站点为「公开」时，再加上朋友们的评价分布和最新一条点评的摘录。没有食べログ 照片时，用朋友上传的 JPEG/PNG/WebP 照片（AVIF 预览不支持，跳过）。
+- 「仅成员」模式下只出现本来就公开的信息：朋友的评价、点评和照片都不会出现在预览里。
+
+只有爬虫（按 User-Agent 识别）的请求会让 Worker 查 D1 并改写页面。浏览器拿到的还是原来的静态 `index.html`。
+
+### Telegram Instant View（可选，仅「公开」模式）
+
+站点为「公开」时，给爬虫的店铺页里还有一段隐藏的 `<article id="gohan-iv">`：店名、封面、评分、地址、链接，以及全部点评和照片。Instant View 要用 Telegram 账号在 <https://instantview.telegram.org/> 建模板：
+
+1. 打开 *My Templates*，输入任意一个店铺链接，例如 `https://gohan.openkiri.zip/p/xxxx`。
+2. 把下面的规则贴进去，看右侧预览没问题就保存。
+3. 点 *View in Telegram*，拿到带 `rhash` 的链接 `https://t.me/iv?url=<店铺链接>&rhash=<…>`。
+
+在 Telegram 里发这种链接，预览上会出现 INSTANT VIEW 按钮。直接发店铺链接不会有这个按钮，除非模板提交给 Telegram 并被收录。
+
+```
+~version: "2.1"
+?exists: //article[@id="gohan-iv"]
+body: //article[@id="gohan-iv"]
+title: $body//h1
+site_name: "Go飯"
+author: "Go飯"
+cover: $body//figure[has-class("cover")]
+@remove: $body//h1
+@remove: $body//address
+```
+
 ## 目录
 
 ```
@@ -197,6 +230,7 @@ worker/        Cloudflare Worker
   telegram.ts  Bot API（查群成员、发审批消息、webhook）
   webhook.ts   Telegram webhook：审批按钮、/chatid
   settings.ts  站点设置（浏览权限开关）
+  og.ts        链接预览（Open Graph）与 Instant View 用的 HTML
   links.ts     Google / 食べログ 链接解析与评分
   geocode.ts   Nominatim 反向地理编码（坐标 → 都道府県 / 市区町村）
   service.ts   店铺 / 点评 / 照片业务逻辑（REST 与 MCP 共用）
@@ -209,7 +243,7 @@ migrations/    D1 schema
 
 ## 已知限制
 
-- 「仅成员」能让被刷时每个请求都很便宜（不碰 D1/R2），但请求仍会计入 Worker 调用次数。想在 Worker 之前就挡住，请绑定自定义域名并在 Cloudflare 后台加一条 **WAF 速率限制规则**（例如对 `/api/*` 每 IP 每分钟 60 次）。前端静态文件不经过 Worker，不计次数。
+- 「仅成员」能让被刷时每个请求都很便宜（不碰 D1/R2），但请求仍会计入 Worker 调用次数。想在 Worker 之前就挡住，请绑定自定义域名并在 Cloudflare 后台加一条 **WAF 速率限制规则**（例如对 `/api/*` 每 IP 每分钟 60 次）。前端静态文件不经过 Worker，不计次数；`/` 和 `/p/*` 会先进 Worker：浏览器的请求直接转给静态文件，只有爬虫的请求才查 D1。
 - 食べログ 没有公开 API，评分靠解析店铺页面。它会对 Cloudflare 的直接请求返回 403，所以 Worker 先直连、失败后用 Browser Run（`browser` 绑定，免费版可用，无需额外配置）。浏览器额度用完、被限流或页面改版时，会保留上一次的评分并稍后重试。
 - 只贴 Google 链接时，会用 Places API 给出的店名去搜 食べログ（一次搜索页，搜索结果里已经有评分），名字互相包含才算同一家；连锁店有多家分店时，按 Google 地址里的町名 / 区名（如「上野」→「上野広小路店」「上野御徒町駅」）挑，还分不清就把候选列出来让人选。只贴 食べログ 时反过来，在店铺坐标 300 m 内搜 Google。
 - Google 链接支持：浏览器地址栏里的 `google.com/maps/place/店名/@纬度,经度…`、App「分享」得到的 `maps.app.goo.gl/…`、`?q=店名` / `?query=…&query_place_id=…` 这类链接。短链接先由 Worker 带浏览器导航头展开，Google 不给跳转时再用 Browser Run 打开取最终地址。Worker 只展开短链接，不会去加载 Google Maps 页面本身（Google 会把数据中心来的请求跳到同意页 / 验证页），店名和坐标直接从链接里读，再用 Places API 搜索拿到评分。只有 `?cid=` 的链接读不出店名，这时请换成分享链接或直接搜店名。
