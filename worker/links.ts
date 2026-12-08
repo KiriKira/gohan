@@ -319,7 +319,37 @@ export async function googleSearch(
   return (data.places ?? []).map(fromGPlace);
 }
 
-async function resolveGoogle(env: Env, raw: string, info: LinkInfo, knownPlaceId?: string) {
+/** What we already know about the place, for links that carry no name (e.g. maps.google.com/?cid=…). */
+export interface PlaceHint {
+  name?: string;
+  lat?: number;
+  lng?: number;
+}
+
+const cidOf = (url?: string) => {
+  try {
+    return url ? new URL(url).searchParams.get("cid") ?? undefined : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+/** Text search that prefers the result with the given CID (Places API's googleMapsUri carries it). */
+async function searchMatching(
+  env: Env,
+  query: string,
+  near: { lat: number; lng: number; radius?: number } | undefined,
+  cid: string | undefined,
+): Promise<PlaceCandidate | undefined> {
+  const found = await googleSearch(env, query, near, cid ? 5 : 1);
+  if (cid) {
+    const exact = found.find((c) => cidOf(c.google_url) === cid);
+    if (exact) return exact;
+  }
+  return found[0];
+}
+
+async function resolveGoogle(env: Env, raw: string, info: LinkInfo, knownPlaceId?: string, hint: PlaceHint = {}) {
   const expanded = knownPlaceId ? raw : await expandRedirects(raw.trim(), env);
   const parsed = parseGoogleUrl(expanded);
   if (knownPlaceId) parsed.placeId = knownPlaceId;
@@ -338,11 +368,19 @@ async function resolveGoogle(env: Env, raw: string, info: LinkInfo, knownPlaceId
     const d = await googleDetails(env, parsed.placeId);
     if (d) cand = fromGPlace(d);
   }
-  const near = parsed.lat !== undefined ? { lat: parsed.lat, lng: parsed.lng!, radius: 300 } : undefined;
+  const hintNear = hint.lat !== undefined && hint.lng !== undefined ? { lat: hint.lat, lng: hint.lng, radius: 300 } : undefined;
+  const near = parsed.lat !== undefined ? { lat: parsed.lat, lng: parsed.lng!, radius: 300 } : hintNear;
   if (!cand && parsed.query) {
-    cand = (await googleSearch(env, parsed.query, near, 1))[0];
+    cand = await searchMatching(env, parsed.query, near, parsed.cid);
     // "店名 住所" can be too specific: retry with the name alone
-    if (!cand && parsed.name && parsed.name !== parsed.query) cand = (await googleSearch(env, parsed.name, near, 1))[0];
+    if (!cand && parsed.name && parsed.name !== parsed.query) cand = await searchMatching(env, parsed.name, near, parsed.cid);
+  }
+  // A link without a name or place id (maps.google.com/?cid=…): search by the name we know,
+  // and only accept the exact CID, or (without one) a result right next to the known spot
+  if (!cand && !parsed.placeId && !parsed.query && hint.name) {
+    const c = await searchMatching(env, hint.name, near, parsed.cid);
+    const ok = parsed.cid ? cidOf(c?.google_url) === parsed.cid : !!c && !!near && distanceM(near, c) < 300;
+    if (c && ok) cand = c;
   }
   if (!cand) {
     console.warn("google not found", JSON.stringify({ raw: raw.slice(0, 200), expanded: expanded.slice(0, 300), parsed }));
@@ -778,7 +816,7 @@ async function resolveTabelog(env: Env, raw: string, info: LinkInfo) {
 export async function resolveLinks(
   env: Env,
   links: { google_url?: string | null; tabelog_url?: string | null; google_place_id?: string | null },
-  opts: { autoTabelog?: boolean; findGoogle?: boolean } = {},
+  opts: { autoTabelog?: boolean; findGoogle?: boolean; hint?: PlaceHint } = {},
 ) {
   const info: LinkInfo = { warnings: [] };
   const placeId = links.google_place_id?.trim() || undefined;
@@ -787,7 +825,7 @@ export async function resolveLinks(
   const tabelog = extractUrl(links.tabelog_url);
   if (google) {
     try {
-      await resolveGoogle(env, google, info, placeId);
+      await resolveGoogle(env, google, info, placeId, opts.hint);
     } catch (e) {
       console.warn(e);
       info.warnings.push("Google 链接解析失败");
@@ -833,17 +871,43 @@ export function distanceM(a: { lat: number; lng: number }, b: { lat?: number; ln
 /** Re-fetch public ratings for an existing place. */
 export async function freshRatings(
   env: Env,
-  place: { google_place_id: string | null; tabelog_url: string | null },
+  place: {
+    google_place_id: string | null;
+    tabelog_url: string | null;
+    google_url?: string | null;
+    name?: string;
+    lat?: number;
+    lng?: number;
+  },
   opts: { cron?: boolean } = {},
 ) {
   const out: {
+    google_place_id?: string;
+    google_url?: string;
     google_rating?: number | null;
     google_count?: number | null;
     tabelog_rating?: number | null;
     tabelog_count?: number | null;
     tabelog_image?: string;
   } = {};
-  if (place.google_place_id) {
+  // A Google link that never resolved to a place id (agent-supplied ?cid= / search links,
+  // or the API was rate-limited at the time): try again, matching on the stored name and spot
+  if (!place.google_place_id && place.google_url && googleKeys(env).length) {
+    const info: LinkInfo = { warnings: [] };
+    try {
+      await resolveGoogle(env, place.google_url, info, undefined, { name: place.name, lat: place.lat, lng: place.lng });
+    } catch (e) {
+      console.warn("google re-resolve", e);
+    }
+    // Refresh runs unattended: only accept a result at the place's own spot
+    const here = place.lat !== undefined && place.lng !== undefined ? { lat: place.lat, lng: place.lng } : undefined;
+    if (info.google_place_id && (!here || distanceM(here, info) < 500)) {
+      out.google_place_id = info.google_place_id;
+      if (info.google_url) out.google_url = info.google_url;
+      out.google_rating = info.google_rating ?? null;
+      out.google_count = info.google_count ?? null;
+    }
+  } else if (place.google_place_id) {
     const d = await googleDetails(env, place.google_place_id, ["rating", "userRatingCount"]).catch((e) => {
       console.warn("google refresh", e);
       return null;

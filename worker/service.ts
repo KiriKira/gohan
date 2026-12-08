@@ -228,7 +228,9 @@ export async function createPlace(env: Env, user: User, input: PlaceInput) {
   checkLinks(google_url, tabelog_url);
   const info: LinkInfo =
     google_url || tabelog_url || google_place_id
-      ? await resolveLinks(env, { google_url, tabelog_url, google_place_id })
+      ? await resolveLinks(env, { google_url, tabelog_url, google_place_id }, {
+          hint: { name: clean(input.name, 120), lat: input.lat, lng: input.lng },
+        })
       : { warnings: [] };
 
   // Explicit user input wins over scraped values (except coordinates from Google which are precise)
@@ -319,23 +321,38 @@ export async function updatePlace(env: Env, user: User, id: string, input: Place
   }
   const g = input.google_url !== undefined ? extractUrl(clean(input.google_url, 2000)) ?? null : undefined;
   const t = input.tabelog_url !== undefined ? extractUrl(clean(input.tabelog_url, 2000)) ?? null : undefined;
+  const pid = clean(input.google_place_id, 300);
   checkLinks(g, t);
-  if ((g !== undefined && g !== cur.google_url) || (t !== undefined && t !== cur.tabelog_url)) {
+  // A new place id counts as a Google change even when the link stays the same
+  const newPid = !!pid && pid !== cur.google_place_id;
+  const gChanged = (g !== undefined && g !== cur.google_url) || newPid;
+  if (gChanged || (t !== undefined && t !== cur.tabelog_url)) {
     const info = await resolveLinks(
       env,
       {
-        google_url: g !== undefined && g !== cur.google_url ? g : null,
+        google_url: gChanged ? (g === undefined ? cur.google_url : g) : null,
+        google_place_id: newPid ? pid : null,
         tabelog_url: t !== undefined && t !== cur.tabelog_url ? t : null,
       },
       // Editing links is explicit: don't attach a Tabelog page the editor didn't ask for, and
       // only look for the Google match when the place has no Google link yet
-      { autoTabelog: false, findGoogle: !cur.google_place_id },
+      {
+        autoTabelog: false,
+        findGoogle: !cur.google_place_id,
+        hint: { name: clean(input.name, 120) ?? cur.name, lat: input.lat ?? cur.lat, lng: input.lng ?? cur.lng },
+      },
     );
-    if (g !== undefined && g !== cur.google_url) {
-      set("google_url", g ? info.google_url ?? g : null);
-      set("google_place_id", g ? info.google_place_id ?? null : null);
-      set("google_rating", g ? info.google_rating ?? null : null);
-      set("google_count", g ? info.google_count ?? null : null);
+    if (gChanged && (g !== null || newPid)) {
+      // newPid with no link given: resolveLinks built one from the id, and the API gives googleMapsUri
+      set("google_url", info.google_url ?? g ?? null);
+      set("google_place_id", info.google_place_id ?? (newPid ? pid : null));
+      set("google_rating", info.google_rating ?? null);
+      set("google_count", info.google_count ?? null);
+    } else if (gChanged) {
+      set("google_url", null);
+      set("google_place_id", null);
+      set("google_rating", null);
+      set("google_count", null);
     } else if (!cur.google_place_id && info.google_place_id) {
       set("google_url", info.google_url ?? null);
       set("google_place_id", info.google_place_id);
@@ -365,11 +382,25 @@ export async function updatePlace(env: Env, user: User, id: string, input: Place
 }
 
 export async function refreshPlace(env: Env, id: string, opts: { strict?: boolean; cron?: boolean } = {}) {
-  const p = await env.DB.prepare("SELECT id, google_place_id, tabelog_url FROM places WHERE id = ?1")
+  const p = await env.DB.prepare(
+    "SELECT id, name, lat, lng, google_url, google_place_id, tabelog_url FROM places WHERE id = ?1",
+  )
     .bind(id)
-    .first<{ id: string; google_place_id: string | null; tabelog_url: string | null }>();
+    .first<{ id: string; name: string; lat: number; lng: number; google_url: string | null; google_place_id: string | null; tabelog_url: string | null }>();
   if (!p) throw new HttpError(404, "店铺不存在");
   const r = await freshRatings(env, p, { cron: opts.cron });
+  // The re-resolved Google place may already belong to another entry (a duplicate): keep it apart
+  if (r.google_place_id) {
+    const other = await env.DB.prepare("SELECT id FROM places WHERE google_place_id = ?1 AND id != ?2")
+      .bind(r.google_place_id, id)
+      .first();
+    if (other) {
+      delete r.google_place_id;
+      delete r.google_url;
+      delete r.google_rating;
+      delete r.google_count;
+    }
+  }
   const cols = Object.keys(r);
   if (!cols.length && opts.strict) throw new HttpError(502, "评分抓取失败，稍后再试");
   await env.DB.prepare(
@@ -384,7 +415,7 @@ export async function refreshPlace(env: Env, id: string, opts: { strict?: boolea
 /** Cron: refresh the stalest ratings (Tabelog is polite-rate-limited by keeping batches small). */
 export async function refreshStaleRatings(env: Env, batch = 4) {
   const { results } = await env.DB.prepare(
-    `SELECT id FROM places WHERE (google_place_id IS NOT NULL OR tabelog_url IS NOT NULL)
+    `SELECT id FROM places WHERE (google_place_id IS NOT NULL OR google_url IS NOT NULL OR tabelog_url IS NOT NULL)
        AND COALESCE(ratings_updated_at, 0) < ?1 ORDER BY COALESCE(ratings_updated_at, 0) LIMIT ?2`,
   )
     .bind(now() - 6 * 86400, batch)
