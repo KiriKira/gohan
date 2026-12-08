@@ -253,10 +253,35 @@ function fromGPlace(p: GPlace): PlaceCandidate {
   };
 }
 
+/** Primary key first, then the fallback (GOOGLE_MAPS_API_KEY_FALLBACK). */
+export function googleKeys(env: Env): string[] {
+  return [env.GOOGLE_MAPS_API_KEY, env.GOOGLE_MAPS_API_KEY_FALLBACK].filter((k): k is string => !!k?.trim()).map((k) => k.trim());
+}
+
+// Keys that just hit a rate limit / quota error are skipped for a minute (per isolate)
+const keyCooldown = new Map<string, number>();
+
+/** Calls the Places API, moving on to the next key when one is rate-limited or out of quota. */
+async function placesFetch(env: Env, url: string, init: RequestInit & { headers: Record<string, string> }) {
+  const keys = googleKeys(env);
+  const fresh = keys.filter((k) => (keyCooldown.get(k) ?? 0) < Date.now());
+  const order = fresh.length ? fresh : keys;
+  let res: Response | undefined;
+  for (const [i, key] of order.entries()) {
+    res = await fetch(url, { ...init, headers: { ...init.headers, "X-Goog-Api-Key": key } });
+    if (res.ok || i === order.length - 1) break;
+    // 429 = rate limit; 403 = quota exceeded / key disabled or restricted: worth trying the other key
+    if (res.status !== 429 && res.status !== 403) break;
+    console.warn("places key", i, res.status, (await res.text()).slice(0, 200));
+    keyCooldown.set(key, Date.now() + 60_000);
+  }
+  return res!;
+}
+
 async function googleDetails(env: Env, placeId: string, fields = PLACE_FIELDS): Promise<GPlace | null> {
-  if (!env.GOOGLE_MAPS_API_KEY) return null;
-  const res = await fetch(`https://places.googleapis.com/v1/places/${encodeURIComponent(placeId)}?languageCode=ja`, {
-    headers: { "X-Goog-Api-Key": env.GOOGLE_MAPS_API_KEY, "X-Goog-FieldMask": fields.join(",") },
+  if (!googleKeys(env).length) return null;
+  const res = await placesFetch(env, `https://places.googleapis.com/v1/places/${encodeURIComponent(placeId)}?languageCode=ja`, {
+    headers: { "X-Goog-FieldMask": fields.join(",") },
   });
   if (!res.ok) {
     console.warn("places details", res.status, await res.text());
@@ -271,18 +296,17 @@ export async function googleSearch(
   near?: { lat: number; lng: number; radius?: number },
   limit = 5,
 ): Promise<PlaceCandidate[]> {
-  if (!env.GOOGLE_MAPS_API_KEY) return [];
+  if (!googleKeys(env).length) return [];
   const body: Record<string, unknown> = { textQuery: query, languageCode: "ja", regionCode: "JP", pageSize: limit };
   if (near) {
     body.locationBias = {
       circle: { center: { latitude: near.lat, longitude: near.lng }, radius: near.radius ?? 500 },
     };
   }
-  const res = await fetch("https://places.googleapis.com/v1/places:searchText", {
+  const res = await placesFetch(env, "https://places.googleapis.com/v1/places:searchText", {
     method: "POST",
     headers: {
       "content-type": "application/json",
-      "X-Goog-Api-Key": env.GOOGLE_MAPS_API_KEY,
       "X-Goog-FieldMask": PLACE_FIELDS.map((f) => `places.${f}`).join(","),
     },
     body: JSON.stringify(body),
@@ -304,7 +328,7 @@ async function resolveGoogle(env: Env, raw: string, info: LinkInfo, knownPlaceId
     info.lat ??= parsed.lat;
     info.lng ??= parsed.lng;
   }
-  if (!env.GOOGLE_MAPS_API_KEY) {
+  if (!googleKeys(env).length) {
     info.name ??= parsed.name;
     info.warnings.push("未配置 GOOGLE_MAPS_API_KEY，无法获取 Google 评分");
     return;
@@ -783,7 +807,7 @@ export async function resolveLinks(
   }
   // Only a Tabelog link: try to find the same shop on Google for the second rating
   // (a bonus: if it fails, the Tabelog link is still saved)
-  if (!google && info.name && !info.google_place_id && env.GOOGLE_MAPS_API_KEY && opts.findGoogle !== false) {
+  if (!google && info.name && !info.google_place_id && googleKeys(env).length && opts.findGoogle !== false) {
     try {
       const near = info.lat !== undefined ? { lat: info.lat, lng: info.lng!, radius: 150 } : undefined;
       const cand = (await googleSearch(env, info.name, near, 1))[0];

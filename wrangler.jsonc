@@ -67,4 +67,5 @@
   //   TELEGRAM_CLIENT_SECRET   – from BotFather › Bot Settings › Web Login
   //   TELEGRAM_BOT_TOKEN       – the bot's token, for the group check & approval messages
   //   GOOGLE_MAPS_API_KEY      – Places API (New) key, for Google ratings & search
+  //   GOOGLE_MAPS_API_KEY_FALLBACK – optional second key, tried when the first is rate-limited (429/403)
 }

@@ -5,7 +5,7 @@ import { decide, evaluateAccess, isOpenMode, listMembers, loadAccessRow, submitR
 import { telegramWebhook } from "./webhook";
 import { getViewMode, requireViewer, setViewMode } from "./settings";
 import { mcpHandler } from "./mcp";
-import { googleSearch, resolveLinks } from "./links";
+import { googleKeys, googleSearch, resolveLinks } from "./links";
 import {
   createPlace,
   createReview,
@@ -118,7 +118,7 @@ api.get("/me", async (c) => {
     user,
     access: c.get("access"),
     request,
-    features: { google: !!c.env.GOOGLE_MAPS_API_KEY, devLogin: c.env.DEV_LOGIN === "1", openMode: isOpenMode(c.env) },
+    features: { google: googleKeys(c.env).length > 0, devLogin: c.env.DEV_LOGIN === "1", openMode: isOpenMode(c.env) },
     viewMode,
     canView: viewMode === "public" || c.get("access")?.status === "ok",
   });

@@ -1,6 +1,6 @@
 import type { Context } from "hono";
 import type { AppEnv, Env, User } from "./env";
-import { googleSearch, resolveLinks } from "./links";
+import { googleKeys, googleSearch, resolveLinks } from "./links";
 import {
   MAX_REVIEW_PHOTOS,
   TICKET_TTL,
@@ -297,7 +297,7 @@ async function callTool(env: Env, me: Me, origin: string, name: string, args: an
       return { ...info, already_listed_as: existing?.id ?? null };
     }
     case "search_google_places": {
-      if (!env.GOOGLE_MAPS_API_KEY) throw new HttpError(400, "Server has no GOOGLE_MAPS_API_KEY configured");
+      if (!googleKeys(env).length) throw new HttpError(400, "Server has no GOOGLE_MAPS_API_KEY configured");
       return { results: await googleSearch(env, String(args.query ?? ""), undefined, 8) };
     }
     case "add_place": {

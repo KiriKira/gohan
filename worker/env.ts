@@ -7,6 +7,8 @@ export interface Env {
   /** Only for testing against a mock provider; defaults to https://oauth.telegram.org */
   TELEGRAM_OIDC_ISSUER?: string;
   GOOGLE_MAPS_API_KEY?: string;
+  /** Second Places API key, used when the first is rate-limited or out of quota */
+  GOOGLE_MAPS_API_KEY_FALLBACK?: string;
   /** Bot token from BotFather: used for the group check and approval messages */
   TELEGRAM_BOT_TOKEN?: string;
   /** Chat id of the friends group (e.g. -1001234567890). Members get in automatically. */
