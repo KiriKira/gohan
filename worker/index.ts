@@ -16,6 +16,7 @@ import {
   refreshPlace,
   refreshStaleRatings,
   backfillAreas,
+  backfillGooglePlaceIds,
   cleanup,
   createUploadTicket,
   redeemUploadTicket,
@@ -318,6 +319,7 @@ export default {
           await backfillAlts(env, BROWSER_CRON_MS);
         }),
         backfillAreas(env, 3),
+        backfillGooglePlaceIds(env, 20),
         cleanup(env),
       ]).catch((e) => console.error("cron", e)),
     );

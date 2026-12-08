@@ -1,6 +1,6 @@
 import type { Env, User } from "./env";
 import { altKey, needsAlt } from "./alt";
-import { classifyLink, distanceM, extractUrl, freshRatings, resolveLinks, type LinkInfo } from "./links";
+import { classifyLink, distanceM, extractUrl, freshRatings, googleKeys, reresolveGoogle, resolveLinks, type LinkInfo } from "./links";
 import { HttpError, newId, now, parseVerdict, randomToken, sha256, type Verdict } from "./util";
 import { PREFECTURES, normalizeCity, normalizeText, parseJpAddress, regionOf } from "../shared/jp";
 import { reverseGeocode } from "./geocode";
@@ -389,18 +389,7 @@ export async function refreshPlace(env: Env, id: string, opts: { strict?: boolea
     .first<{ id: string; name: string; lat: number; lng: number; google_url: string | null; google_place_id: string | null; tabelog_url: string | null }>();
   if (!p) throw new HttpError(404, "店铺不存在");
   const r = await freshRatings(env, p, { cron: opts.cron });
-  // The re-resolved Google place may already belong to another entry (a duplicate): keep it apart
-  if (r.google_place_id) {
-    const other = await env.DB.prepare("SELECT id FROM places WHERE google_place_id = ?1 AND id != ?2")
-      .bind(r.google_place_id, id)
-      .first();
-    if (other) {
-      delete r.google_place_id;
-      delete r.google_url;
-      delete r.google_rating;
-      delete r.google_count;
-    }
-  }
+  await dropTakenGoogle(env, id, r);
   const cols = Object.keys(r);
   if (!cols.length && opts.strict) throw new HttpError(502, "评分抓取失败，稍后再试");
   await env.DB.prepare(
@@ -412,10 +401,53 @@ export async function refreshPlace(env: Env, id: string, opts: { strict?: boolea
   if (cols.length) await touch(env);
 }
 
+/** The re-resolved Google place may already belong to another entry (a duplicate): keep it apart. */
+async function dropTakenGoogle(env: Env, id: string, r: { google_place_id?: string; google_url?: string; google_rating?: number | null; google_count?: number | null }) {
+  if (!r.google_place_id) return;
+  const other = await env.DB.prepare("SELECT id FROM places WHERE google_place_id = ?1 AND id != ?2")
+    .bind(r.google_place_id, id)
+    .first();
+  if (other) {
+    delete r.google_place_id;
+    delete r.google_url;
+    delete r.google_rating;
+    delete r.google_count;
+  }
+}
+
+/**
+ * Cron: places with a Google link but no place id (pasted ?cid= / search links, or Google was
+ * rate-limited when they were added). Google calls only, no Browser Run; a failed one is
+ * retried after a week.
+ */
+export async function backfillGooglePlaceIds(env: Env, batch = 20) {
+  if (!googleKeys(env).length) return;
+  const { results } = await env.DB.prepare(
+    `SELECT id, name, lat, lng, google_url FROM places
+      WHERE google_url IS NOT NULL AND google_place_id IS NULL AND COALESCE(google_checked_at, 0) < ?1
+      ORDER BY COALESCE(google_checked_at, 0), created_at DESC LIMIT ?2`,
+  )
+    .bind(now() - 7 * 86400, batch)
+    .all<{ id: string; name: string; lat: number; lng: number; google_url: string }>();
+  let fixed = 0;
+  for (const p of results) {
+    const r = await reresolveGoogle(env, p);
+    await dropTakenGoogle(env, p.id, r);
+    const cols = Object.keys(r) as (keyof typeof r)[];
+    const sets = [...cols.map((c, i) => `${c} = ?${i + 1}`), `google_checked_at = ?${cols.length + 1}`];
+    await env.DB.prepare(`UPDATE places SET ${sets.join(", ")} WHERE id = ?${cols.length + 2}`)
+      .bind(...cols.map((c) => r[c] ?? null), now(), p.id)
+      .run();
+    if (r.google_place_id) fixed++;
+  }
+  if (results.length) console.log("google backfill", fixed, "of", results.length);
+  if (fixed) await touch(env);
+}
+
 /** Cron: refresh the stalest ratings (Tabelog is polite-rate-limited by keeping batches small). */
 export async function refreshStaleRatings(env: Env, batch = 4) {
   const { results } = await env.DB.prepare(
-    `SELECT id FROM places WHERE (google_place_id IS NOT NULL OR google_url IS NOT NULL OR tabelog_url IS NOT NULL)
+    `SELECT id FROM places WHERE (google_place_id IS NOT NULL OR tabelog_url IS NOT NULL)
        AND COALESCE(ratings_updated_at, 0) < ?1 ORDER BY COALESCE(ratings_updated_at, 0) LIMIT ?2`,
   )
     .bind(now() - 6 * 86400, batch)
