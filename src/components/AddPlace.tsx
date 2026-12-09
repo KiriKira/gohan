@@ -102,8 +102,7 @@ export function AddPlace({ googleEnabled, mapCenter, pickLocation, onCreated, to
 
   const canSubmit = !!form.name.trim() && !!coords && !busy;
 
-  /** want: not eaten there yet, save it to 想吃 instead of reviewing */
-  const submit = async (want = false) => {
+  const submit = async () => {
     if (!canSubmit) return;
     setBusy(true);
     try {
@@ -117,13 +116,9 @@ export function AddPlace({ googleEnabled, mapCenter, pickLocation, onCreated, to
         google_url: mode === "link" && isGoogle(google) ? google.trim() : undefined,
         tabelog_url: isTabelog(tabelog) ? tabelog.trim() : undefined,
         google_place_id: placeId ?? undefined,
-        want,
       });
       onCreated();
-      if (want) {
-        toast(res.created ? t("已加到想吃 🤤") : t("这家店已经有人记过了，已加到你的想吃"));
-        navigate(`/p/${res.place.id}`, true);
-      } else if (res.created) {
+      if (res.created) {
         toast(t("已添加，顺手写个点评吧"));
         navigate(`/p/${res.place.id}/review`, true);
       } else {
@@ -298,11 +293,8 @@ export function AddPlace({ googleEnabled, mapCenter, pickLocation, onCreated, to
               <input value={tabelog} placeholder="https://tabelog.com/…" onChange={(e) => setTabelog(e.target.value)} />
             </label>
           )}
-          <button className="btn primary block lg" disabled={!canSubmit} onClick={() => submit()}>
-            {busy ? t("添加中…") : t("吃过了，添加并点评")}
-          </button>
-          <button className="btn block lg want-btn" disabled={!canSubmit} onClick={() => submit(true)}>
-            {t("🤤 还没吃过，加到想吃")}
+          <button className="btn primary block lg" disabled={!canSubmit} onClick={submit}>
+            {busy ? t("添加中…") : t("添加到地图")}
           </button>
         </div>
       )}

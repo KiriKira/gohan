@@ -188,9 +188,10 @@ export function PlacePanel({ id, me, canPost, admin, version, onChanged, toast, 
                 onClick={toggleWant}
                 disabled={wantBusy}
                 aria-pressed={iWant}
-                title={iWant ? t("从想吃移除") : t("还没吃过，存起来下次去")}
+                aria-label={t("想吃")}
+                title={iWant ? t("从想吃移除") : t("想吃")}
               >
-                {WANT.emoji} {iWant ? t("想吃中") : t("想吃")}
+                {WANT.emoji}
               </button>
             )}
             <a className="btn" href={directions} target="_blank" rel="noreferrer">
@@ -254,7 +255,6 @@ export function PlacePanel({ id, me, canPost, admin, version, onChanged, toast, 
           </a>
         )}
 
-        {iWant && canPost && !mine && <p className="muted small center">{t("吃过之后写点评，就会从你的想吃里移除")}</p>}
         {place.reviews.length === 0 && <p className="muted center pad">{t("还没有人点评，来当第一个吧")}</p>}
         <ul className="reviews">
           {place.reviews.map((r) => {

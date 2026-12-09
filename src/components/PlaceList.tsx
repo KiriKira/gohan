@@ -24,7 +24,7 @@ export function PlaceCard({ p, meId }: { p: PlaceSummary; meId?: number | null }
         <div className="card-title">
           <span className="name">{p.name}</span>
           {iWant && (
-            <span className="want-mark" title={t("我想吃")} aria-label={t("我想吃")}>
+            <span className="want-mark" title={t("想吃")} aria-label={t("想吃")}>
               {WANT.emoji}
             </span>
           )}
@@ -33,7 +33,7 @@ export function PlaceCard({ p, meId }: { p: PlaceSummary; meId?: number | null }
           {[p.genre, p.area].filter(Boolean).join(" · ") || "　"}
         </div>
         <div className="card-foot">
-          {p.verdict || !p.want_by.length ? <VerdictPill verdict={p.verdict} size="sm" /> : <WantPill n={p.want_by.length} />}
+          <VerdictPill verdict={p.verdict} size="sm" />
           <ExternalRatings place={p} compact />
           <span className="muted small grow-right">
             {p.review_count ? t("{n} 条", { n: p.review_count }) + " · " : ""}
@@ -42,16 +42,6 @@ export function PlaceCard({ p, meId }: { p: PlaceSummary; meId?: number | null }
         </div>
       </div>
     </button>
-  );
-}
-
-/** For places nobody has rated yet: how many friends want to go */
-export function WantPill({ n }: { n: number }) {
-  return (
-    <span className="pill pill-sm" style={{ "--c": WANT.color } as React.CSSProperties}>
-      <span aria-hidden>{WANT.emoji}</span>
-      {t("{n} 人想吃", { n })}
-    </span>
   );
 }
 
@@ -122,10 +112,7 @@ export function PlaceList({
           ) : wantOnly ? (
             <>
               <p>{t("想吃清单还是空的")}</p>
-              <p className="muted small">{t("在店铺页点「🤤 想吃」，或者记一家还没吃过的店")}</p>
-              <button className="btn primary" onClick={() => navigate("/add")}>
-                {t("记一家想吃的")}
-              </button>
+              <p className="muted small">{t("在店铺页点 🤤 加进来")}</p>
             </>
           ) : (
             <p>{t("没有符合条件的店")}</p>

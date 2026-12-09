@@ -249,10 +249,9 @@ export function TopBar({ places, filters, setFilters, onRoll, rolling, onOpenPla
                 setFilters({ want: !filters.want });
               }}
               title={t("只看我想吃的店")}
+              aria-label={t("只看我想吃的店")}
             >
-              <span>{WANT.emoji}</span>
-              <span className="fc-label">{t("我想吃")}</span>
-              <small>{places.filter((p) => p.want_by.includes(meId)).length}</small>
+              {WANT.emoji}
             </button>
           )}
         </div>

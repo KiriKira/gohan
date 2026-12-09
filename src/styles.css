@@ -133,7 +133,7 @@ h3 {
   pointer-events: auto;
 }
 .desktop .topbar {
-  width: 400px;
+  width: var(--panel-w, 400px);
   right: auto;
 }
 .searchbar {
@@ -248,7 +248,7 @@ h3 {
   top: 122px;
   left: 16px;
   bottom: 16px;
-  width: 400px;
+  width: var(--panel-w, 400px);
   border-radius: var(--radius);
 }
 .desktop .panel.view-place,
@@ -279,7 +279,45 @@ h3 {
   transition: left 0.45s var(--ease);
 }
 .desktop:has(.panel:not(.hidden)) .panel-toggle {
-  left: 416px;
+  left: calc(var(--panel-w, 400px) + 16px);
+}
+/* Drag the panel's right edge to resize it (double-click: back to automatic) */
+.panel-resize {
+  position: absolute;
+  z-index: 6;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 8px;
+  cursor: ew-resize;
+  touch-action: none;
+}
+.panel-resize::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: 2px;
+  width: 4px;
+  height: 44px;
+  margin-top: -22px;
+  border-radius: 2px;
+  background: var(--line-2);
+  opacity: 0;
+  transition: opacity 0.2s;
+}
+.panel-resize:hover::after,
+.resizing .panel-resize::after {
+  opacity: 1;
+}
+.resizing,
+.resizing * {
+  cursor: ew-resize !important;
+  user-select: none;
+}
+.resizing .panel,
+.resizing .topbar,
+.resizing .panel-toggle {
+  transition: none !important;
 }
 
 .mobile .panel {
@@ -2207,9 +2245,16 @@ textarea.body {
 .wanters-faces .avatar + .avatar {
   margin-left: -7px;
 }
-.filter-chip.want-chip small {
-  color: inherit;
-  opacity: 0.6;
+.filter-chip.want-chip {
+  margin-left: auto;
+  justify-content: center;
+  width: 42px;
+  padding: 0;
+  font-size: 17px;
+}
+.btn.want-btn {
+  font-size: 18px;
+  padding: 0 14px;
 }
 .filter-chip.want-chip.set {
   background: var(--want);
