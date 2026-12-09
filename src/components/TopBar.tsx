@@ -240,7 +240,8 @@ export function TopBar({ places, filters, setFilters, onRoll, rolling, onOpenPla
             onClick={() => setOpen(open === "verdict" ? null : "verdict")}
             onClear={() => setFilters({ verdict: null })}
           />
-          {meId != null && (
+          {/* Only for people who have something on their list (kept while the filter is on, so it can be turned off) */}
+          {meId != null && (filters.want || places.some((p) => p.want_by.includes(meId))) && (
             <button
               className={`chip glass filter-chip want-chip ${filters.want ? "set" : ""}`}
               aria-pressed={filters.want}
