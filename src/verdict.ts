@@ -14,4 +14,4 @@ export const VERDICT_META: Record<Verdict, { label: string; emoji: string; color
 export const NO_VERDICT = { label: t("待评价"), emoji: "🍚", color: "#9a9187" };
 
 /** 想吃: on someone's list of places to try */
-export const WANT = { label: t("想吃"), emoji: "🤤", color: "#1d1a16" };
+export const WANT = { label: t("想吃"), emoji: "🤤", color: "#d9487e" };
