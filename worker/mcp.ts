@@ -12,6 +12,7 @@ import {
   deleteReview,
   getPlace,
   listPlaces,
+  setWant,
   storePhoto,
   storePhotoFromUrl,
   updatePlace,
@@ -33,12 +34,14 @@ const VERDICT_ENUM = ["必吃", "可吃", "果腹", "拉完了"];
 const TOOLS = [
   {
     name: "search_places",
-    description: "Search the shared list of restaurants friends have eaten at. Empty query lists the most recent ones.",
+    description:
+      "Search the shared list of restaurants friends have eaten at or want to try. Empty query lists the most recent ones. wanted: true lists your own 想吃 (want to eat) list.",
     inputSchema: {
       type: "object",
       properties: {
         query: { type: "string", description: "Matches name, prefecture (東京都), municipality (新宿区), genre or address" },
         verdict: { type: "string", enum: VERDICT_ENUM, description: "Only places whose overall verdict is this" },
+        wanted: { type: "boolean", description: "Only places on your own 想吃 (want to eat) list" },
         limit: { type: "integer", minimum: 1, maximum: 100, default: 20 },
       },
     },
@@ -70,7 +73,8 @@ const TOOLS = [
   {
     name: "add_place",
     description:
-      "Add a restaurant. Prefer giving google_maps_url and/or tabelog_url: name, location and public ratings are filled in automatically, and one link is enough (the other site is looked up by name and location). Without links, name + lat + lng are required. Returns the existing place if it's already on the list.",
+      "Add a restaurant. Prefer giving google_maps_url and/or tabelog_url: name, location and public ratings are filled in automatically, and one link is enough (the other site is looked up by name and location). Without links, name + lat + lng are required. Returns the existing place if it's already on the list. " +
+      "For a place the user hasn't eaten at yet and wants to try, pass want: true (saves it to their 想吃 list, also when it was already on the map) and don't add a review.",
     inputSchema: {
       type: "object",
       properties: {
@@ -84,7 +88,18 @@ const TOOLS = [
         prefecture: { type: "string", description: "e.g. 東京都 — detected automatically if omitted" },
         area: { type: "string", description: "Municipality, e.g. 渋谷区, 京都市 — detected automatically if omitted" },
         genre: { type: "string", description: "Tabelog-style genre, e.g. ラーメン, 焼肉, 寿司" },
+        want: { type: "boolean", description: "Also save it to your 想吃 (want to eat) list" },
       },
+    },
+  },
+  {
+    name: "set_want",
+    description:
+      "Save a place to your 想吃 (want to eat) list, or take it off (want: false). Posting a review there takes it off automatically, since you've then eaten there.",
+    inputSchema: {
+      type: "object",
+      properties: { place_id: { type: "string" }, want: { type: "boolean", default: true } },
+      required: ["place_id"],
     },
   },
   {
@@ -184,7 +199,7 @@ const TOOLS = [
   },
 ];
 
-function brief(p: PlaceSummary, origin: string) {
+function brief(p: PlaceSummary, origin: string, me: Me) {
   const counts = Object.entries(p.counts)
     .filter(([, n]) => n > 0)
     .map(([k, n]) => `${VERDICT_LABEL[k as Verdict]}×${n}`)
@@ -203,13 +218,16 @@ function brief(p: PlaceSummary, origin: string) {
     google_count: p.google_count,
     tabelog_rating: p.tabelog_rating,
     tabelog_count: p.tabelog_count,
+    want_count: p.want_by.length,
+    i_want: p.want_by.includes(me.user.id),
     url: `${origin}/p/${p.id}`,
   };
 }
 
 function detail(p: Awaited<ReturnType<typeof getPlace>>, origin: string, me: Me) {
   return {
-    ...brief(p, origin),
+    ...brief(p, origin, me),
+    wanted_by: p.wanters.map((w) => w.user.name),
     lat: p.lat,
     lng: p.lng,
     google_url: p.google_url,
@@ -251,6 +269,7 @@ function toolCost(name: string, a: any): Cost {
     case "update_review":
       return { writes: 1, photos: list(a.add_photo_urls, 6).length };
     case "delete_review":
+    case "set_want":
       return { writes: 1 };
     default:
       return {};
@@ -280,9 +299,9 @@ async function callTool(env: Env, me: Me, origin: string, name: string, args: an
       return { id: user.id, name: user.name, username: user.username, admin: me.admin, usage_today: await usageToday(env, user.id, me.admin) };
     case "search_places": {
       const verdict = args.verdict ? parseVerdict(args.verdict) ?? undefined : undefined;
-      const places = await listPlaces(env, { q: args.query?.trim() || undefined, verdict });
+      const places = await listPlaces(env, { q: args.query?.trim() || undefined, verdict, wantedBy: args.wanted === true ? user.id : undefined });
       const limit = Math.min(Math.max(Number(args.limit) || 20, 1), 100);
-      return { total: places.length, places: places.slice(0, limit).map((p) => brief(p, origin)) };
+      return { total: places.length, places: places.slice(0, limit).map((p) => brief(p, origin, me)) };
     }
     case "get_place":
       return detail(await getPlace(env, String(args.place_id)), origin, me);
@@ -313,8 +332,14 @@ async function callTool(env: Env, me: Me, origin: string, name: string, args: an
         google_url: args.google_maps_url ?? args.google_url,
         google_place_id: args.google_place_id,
         tabelog_url: args.tabelog_url,
+        want: args.want === true,
       });
       return { created: res.created, warnings: res.warnings, place: detail(res.place, origin, me) };
+    }
+    case "set_want": {
+      const placeId = String(args.place_id);
+      await setWant(env, user, placeId, args.want !== false);
+      return detail(await getPlace(env, placeId), origin, me);
     }
     case "update_place": {
       const p = await updatePlace(
@@ -400,6 +425,7 @@ async function handleMessage(c: Context<AppEnv>, msg: any) {
             "Go飯 (Gohan) is a friends-only restaurant map for Japan. Verdicts are 必吃 (must eat) > 可吃 (fine) > 果腹 (fills you up) > 拉完了 (terrible). " +
             "To log a meal: search_places first to avoid duplicates, add_place with a Google Maps or Tabelog link, then add_review. " +
             "Posts can start as just photos (upload_photos → add_review with photo_ids) and get a verdict / comment later via update_review. " +
+            "Places the user hasn't eaten at yet go on their 想吃 (want to eat) list: add_place with want: true, or set_want; search_places with wanted: true lists them. " +
             "Calls are rate limited (free hosting): avoid polling, and call whoami to see today's usage.",
         };
         break;

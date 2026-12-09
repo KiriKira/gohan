@@ -28,10 +28,55 @@ function useMedia(q: string) {
 
 type Sheet = "peek" | "half" | "full";
 
+/* Desktop side panel: grows with the window, and can be dragged wider / narrower by its edge */
+const PANEL_KEY = "gohan.panelW";
+const autoPanelW = (win: number) => Math.round(Math.min(720, Math.max(400, win * 0.3)));
+const clampPanelW = (w: number, win: number) => Math.round(Math.min(Math.max(340, w), Math.max(400, win * 0.65)));
+
+function usePanelWidth() {
+  const [win, setWin] = useState(() => innerWidth);
+  const [saved, setSaved] = useState<number | null>(() => Number(localStorage.getItem(PANEL_KEY)) || null);
+  const [drag, setDrag] = useState<number | null>(null);
+  useEffect(() => {
+    const on = () => setWin(innerWidth);
+    addEventListener("resize", on);
+    return () => removeEventListener("resize", on);
+  }, []);
+  const width = saved ? clampPanelW(saved, win) : autoPanelW(win);
+  return {
+    /** What the panel shows (follows the pointer while dragging) */
+    live: drag ?? width,
+    /** Settled width, for the map padding */
+    width,
+    resizing: drag !== null,
+    handle: {
+      onPointerDown(e: React.PointerEvent) {
+        e.preventDefault();
+        (e.target as HTMLElement).setPointerCapture(e.pointerId);
+        setDrag(width);
+      },
+      onPointerMove(e: React.PointerEvent) {
+        if (drag !== null) setDrag(clampPanelW(e.clientX - 16, innerWidth));
+      },
+      onPointerUp() {
+        if (drag === null) return;
+        setSaved(drag);
+        localStorage.setItem(PANEL_KEY, String(drag));
+        setDrag(null);
+      },
+      onDoubleClick() {
+        setSaved(null);
+        localStorage.removeItem(PANEL_KEY);
+      },
+    },
+  };
+}
+
 export function App() {
   const path = usePath();
   const route = parsePath(path);
   const mobile = useMedia("(max-width: 760px)");
+  const panelW = usePanelWidth();
 
   const [me, setMe] = useState<User | null>(null);
   const [access, setAccess] = useState<Access | null>(null);
@@ -41,7 +86,7 @@ export function App() {
   const [features, setFeatures] = useState({ google: false, devLogin: false, openMode: true });
   const [places, setPlaces] = useState<PlaceSummary[] | null>(null);
   const [version, setVersion] = useState(0);
-  const [filters, setFiltersState] = useState<Filters>({ query: "", verdict: null, area: null, genre: null });
+  const [filters, setFiltersState] = useState<Filters>({ query: "", verdict: null, area: null, genre: null, want: false });
   const [slot, setSlot] = useState<{ name: string; emoji: string; color: string; step: number; done: boolean } | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [picking, setPicking] = useState<((c: { lat: number; lng: number } | null) => void) | null>(null);
@@ -112,7 +157,8 @@ export function App() {
     return () => removeEventListener("keydown", on);
   }, []);
 
-  const filtered = useMemo(() => (places ? applyFilters(places, filters) : []), [places, filters]);
+  const meId = me?.id ?? null;
+  const filtered = useMemo(() => (places ? applyFilters(places, filters, meId) : []), [places, filters, meId]);
 
   // Home list: 安利榜 (best rated first, the default) or 最新; optionally only what the map shows
   const [sort, setSortState] = useState<SortMode>(() => (localStorage.getItem("gohan.sort") === "recent" ? "recent" : "top"));
@@ -145,7 +191,7 @@ export function App() {
   }, []);
 
   // Picking an area / genre glides the map to what's left, then the pins filter in place
-  const areaKey = JSON.stringify([filters.area, filters.genre]);
+  const areaKey = JSON.stringify([filters.area, filters.genre, filters.want]);
   const lastAreaKey = useRef(areaKey);
   useEffect(() => {
     if (lastAreaKey.current === areaKey) return;
@@ -270,8 +316,8 @@ export function App() {
   const padding = useMemo(() => {
     if (picking) return { left: 0, bottom: 0 };
     if (mobile) return { left: 0, bottom: sheet === "peek" ? 132 : Math.round(innerHeight * 0.56) };
-    return { left: panelVisible ? 432 : 0, bottom: 0 };
-  }, [mobile, sheet, panelVisible, picking]);
+    return { left: panelVisible ? panelW.width + 32 : 0, bottom: 0 };
+  }, [mobile, sheet, panelVisible, picking, panelW.width]);
 
   const gated = canView !== true && (route.view === "home" || route.view === "place");
   let content: React.ReactNode;
@@ -318,7 +364,7 @@ export function App() {
           googleEnabled={features.google}
           mapCenter={() => mapApi.current?.center() ?? { lat: 35.68, lng: 139.76 }}
           pickLocation={pickLocation}
-          onCreated={loadPlaces}
+          onCreated={changed}
           toast={toast}
         />
       );
@@ -338,7 +384,9 @@ export function App() {
           <PlaceList
             places={listed}
             total={places.length}
-            filtered={!!(filters.query || filters.verdict || filters.area || filters.genre) || inView}
+            filtered={!!(filters.query || filters.verdict || filters.area || filters.genre || filters.want) || inView}
+            wantOnly={filters.want}
+            meId={meId}
             sort={sort}
             onSort={setSort}
             inView={inView}
@@ -356,10 +404,12 @@ export function App() {
 
   return (
     <div
-      className={`app ${mobile ? "mobile" : "desktop"} ${picking ? "picking" : ""} sheet-${sheet} route-${route.view} ${canView === false ? "locked" : ""}`}
+      className={`app ${mobile ? "mobile" : "desktop"} ${picking ? "picking" : ""} sheet-${sheet} route-${route.view} ${canView === false ? "locked" : ""} ${panelW.resizing ? "resizing" : ""}`}
+      style={mobile ? undefined : ({ "--panel-w": `${panelW.live}px` } as React.CSSProperties)}
     >
       <MapView
         places={filtered}
+        meId={meId}
         selectedId={route.id}
         onSelect={select}
         padding={padding}
@@ -376,6 +426,7 @@ export function App() {
         onOpenPlace={(id) => navigate(`/p/${id}`)}
         onHome={() => navigate("/")}
         locked={canView === false}
+        meId={canPost ? meId : null}
       />
 
       {slot && (
@@ -425,6 +476,7 @@ export function App() {
         <div className="panel-scroll" key={route.view + (route.id ?? "")}>
           {content}
         </div>
+        {!mobile && <div className="panel-resize" title={t("拖动调整宽度，双击恢复")} {...panelW.handle} />}
       </aside>
 
       {!picking && (

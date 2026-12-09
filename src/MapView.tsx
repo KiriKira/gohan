@@ -14,7 +14,7 @@ import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
 
 setWorkerUrl(workerUrl);
 import type { PlaceSummary } from "./api";
-import { NO_VERDICT, VERDICT_META, type Verdict } from "./verdict";
+import { NO_VERDICT, VERDICT_META, WANT, type Verdict } from "./verdict";
 import { genreEmoji, mainGenre } from "./genres";
 import { lang, t } from "./i18n";
 
@@ -39,6 +39,8 @@ export interface ViewBounds {
 
 interface Props {
   places: PlaceSummary[];
+  /** Pins of places on this person's 想吃 list get a pink ring */
+  meId: number | null;
   selectedId: string | null;
   onSelect(id: string | null): void;
   padding: { left: number; bottom: number };
@@ -80,7 +82,7 @@ function pinImage(color: string, emoji: string, ring = "#ffffff") {
   return { width: w, height: h, data: new Uint8Array(g.getImageData(0, 0, w, h).data.buffer) };
 }
 
-function toGeoJSON(places: PlaceSummary[]) {
+function toGeoJSON(places: PlaceSummary[], meId: number | null) {
   return {
     type: "FeatureCollection" as const,
     features: places.map((p) => ({
@@ -90,8 +92,8 @@ function toGeoJSON(places: PlaceSummary[]) {
         id: p.id,
         name: p.name,
         verdict: p.verdict ?? "none",
-        // Image id "pin-<verdict>-<genre key>", drawn on first use (see the resolver below)
-        icon: `pin-${p.verdict ?? "none"}-${mainGenre(p.genre) ?? "other"}`,
+        // Image id "pin-<verdict>-<genre key>[-want]", drawn on first use (see the resolver below)
+        icon: `pin-${p.verdict ?? "none"}-${mainGenre(p.genre) ?? "other"}${meId != null && p.want_by.includes(meId) ? "-want" : ""}`,
       },
     })),
   };
@@ -129,12 +131,14 @@ function tintBasemap(map: MLMap) {
   }
 }
 
-export function MapView({ places, selectedId, onSelect, padding, onReady, onView }: Props) {
+export function MapView({ places, meId, selectedId, onSelect, padding, onReady, onView }: Props) {
   const el = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MLMap | null>(null);
   const loaded = useRef(false);
   const whenReady = useRef<(() => void)[]>([]);
   const placesRef = useRef(places);
+  const meIdRef = useRef(meId);
+  meIdRef.current = meId;
   const onSelectRef = useRef(onSelect);
   const meMarker = useRef<Marker | null>(null);
   placesRef.current = places;
@@ -169,15 +173,15 @@ export function MapView({ places, selectedId, onSelect, padding, onReady, onView
       // verdict × genre would be ~200 bitmaps: draw each one the first time a pin needs it
       // (MapLibre 6: a resolver, not the styleimagemissing event, can supply the image)
       map.setMissingStyleImageResolver((id) => {
-        const m = /^pin-(\w+)-(\w+)$/.exec(id);
+        const m = /^pin-(\w+)-(\w+?)(-want)?$/.exec(id);
         if (!m || map.hasImage(id)) return;
         const color = m[1] in VERDICT_META ? VERDICT_META[m[1] as Verdict].color : NO_VERDICT.color;
-        map.addImage(id, pinImage(color, genreEmoji(m[2] === "other" ? null : m[2])), { pixelRatio: 2 });
+        map.addImage(id, pinImage(color, genreEmoji(m[2] === "other" ? null : m[2]), m[3] ? WANT.color : undefined), { pixelRatio: 2 });
       });
 
       map.addSource("places", {
         type: "geojson",
-        data: toGeoJSON(placesRef.current),
+        data: toGeoJSON(placesRef.current, meIdRef.current),
         cluster: true,
         clusterRadius: 42,
         clusterMaxZoom: 12,
@@ -344,10 +348,10 @@ export function MapView({ places, selectedId, onSelect, padding, onReady, onView
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
-    const apply = () => (map.getSource("places") as GeoJSONSource | undefined)?.setData(toGeoJSON(places));
+    const apply = () => (map.getSource("places") as GeoJSONSource | undefined)?.setData(toGeoJSON(places, meId));
     if (loaded.current) apply();
     else whenReady.current.push(apply);
-  }, [places]);
+  }, [places, meId]);
 
   // Selection highlight
   useEffect(() => {

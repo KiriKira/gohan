@@ -19,6 +19,8 @@ export interface Filters {
   verdict: Verdict | null;
   area: AreaSel | null;
   genre: GenreSel | null;
+  /** Only places on my 想吃 list */
+  want: boolean;
 }
 
 export function regionKeyOf(p: PlaceSummary) {
@@ -62,11 +64,12 @@ export function searchText(p: PlaceSummary) {
   return t;
 }
 
-export function applyFilters(places: PlaceSummary[], f: Filters) {
+export function applyFilters(places: PlaceSummary[], f: Filters, me?: number | null) {
   const q = normalizeText(f.query.trim());
   return places.filter(
     (p) =>
       (!f.verdict || p.verdict === f.verdict) &&
+      (!f.want || (me != null && p.want_by.includes(me))) &&
       matchArea(p, f.area) &&
       matchGenre(p, f.genre) &&
       (!q || searchText(p).includes(q)),

@@ -38,6 +38,8 @@ export interface PlaceSummary extends PlaceRow {
   /** WebP copy of an AVIF cover, for browsers without AVIF */
   cover_alt: string | null;
   last_activity: number;
+  /** Who wants to eat here (想吃), oldest first */
+  want_by: number[];
 }
 
 const SUMMARY_SQL = `
@@ -56,7 +58,8 @@ SELECT p.*,
   (SELECT ph.r2_key FROM photos ph JOIN reviews r2 ON r2.id = ph.review_id
      WHERE r2.place_id = p.id ORDER BY r2.created_at DESC, r2.rowid DESC, ph.position LIMIT 1) AS cover,
   (SELECT ph.alt_key FROM photos ph JOIN reviews r2 ON r2.id = ph.review_id
-     WHERE r2.place_id = p.id ORDER BY r2.created_at DESC, r2.rowid DESC, ph.position LIMIT 1) AS cover_alt
+     WHERE r2.place_id = p.id ORDER BY r2.created_at DESC, r2.rowid DESC, ph.position LIMIT 1) AS cover_alt,
+  (SELECT GROUP_CONCAT(w.user_id) FROM (SELECT user_id FROM wants WHERE place_id = p.id ORDER BY created_at) w) AS want_ids
 FROM places p
 LEFT JOIN latest l ON l.place_id = p.id AND l.rn = 1
 `;
@@ -69,7 +72,7 @@ function overallVerdict(c: Record<Verdict, number>): Verdict | null {
 }
 
 function toSummary(row: any): PlaceSummary {
-  const { c_must, c_ok, c_filler, c_bad, last_review_at, cover, cover_alt, ...rest } = row;
+  const { c_must, c_ok, c_filler, c_bad, last_review_at, cover, cover_alt, want_ids, ...rest } = row;
   const counts = { must: c_must, ok: c_ok, filler: c_filler, bad: c_bad };
   return {
     ...rest,
@@ -78,6 +81,7 @@ function toSummary(row: any): PlaceSummary {
     cover: cover ? `/photos/${cover}` : null,
     cover_alt: cover_alt ? `/photos/${cover_alt}` : null,
     last_activity: Math.max(last_review_at ?? 0, rest.created_at),
+    want_by: want_ids ? String(want_ids).split(",").map(Number) : [],
   };
 }
 
@@ -115,7 +119,7 @@ async function allPlaces(env: Env): Promise<PlaceSummary[]> {
   return places;
 }
 
-export async function listPlaces(env: Env, opts: { q?: string; verdict?: Verdict; limit?: number } = {}) {
+export async function listPlaces(env: Env, opts: { q?: string; verdict?: Verdict; wantedBy?: number; limit?: number } = {}) {
   let places = await allPlaces(env);
   if (opts.q) {
     const q = normalizeText(opts.q);
@@ -124,6 +128,7 @@ export async function listPlaces(env: Env, opts: { q?: string; verdict?: Verdict
     );
   }
   if (opts.verdict) places = places.filter((p) => p.verdict === opts.verdict);
+  if (opts.wantedBy !== undefined) places = places.filter((p) => p.want_by.includes(opts.wantedBy!));
   return opts.limit ? places.slice(0, opts.limit) : places;
 }
 
@@ -131,7 +136,7 @@ export async function getPlace(env: Env, id: string) {
   const row = await env.DB.prepare(`${SUMMARY_SQL} WHERE p.id = ?1 GROUP BY p.id`).bind(id).first();
   if (!row) throw new HttpError(404, "店铺不存在");
   const place = toSummary(row);
-  const [{ results: reviews }, { results: photos }] = await env.DB.batch([
+  const [{ results: reviews }, { results: photos }, { results: wanters }] = await env.DB.batch([
     env.DB.prepare(
       `SELECT r.id, r.verdict, r.body, r.created_at, r.updated_at,
               u.id AS user_id, u.name AS user_name, u.username AS user_username, u.avatar_url AS user_avatar
@@ -141,6 +146,10 @@ export async function getPlace(env: Env, id: string) {
     env.DB.prepare(
       `SELECT ph.id, ph.review_id, ph.r2_key, ph.alt_key, ph.width, ph.height FROM photos ph
        JOIN reviews r ON r.id = ph.review_id WHERE r.place_id = ?1 ORDER BY ph.position`,
+    ).bind(id),
+    env.DB.prepare(
+      `SELECT u.id, u.name, u.username, u.avatar_url, w.created_at FROM wants w JOIN users u ON u.id = w.user_id
+       WHERE w.place_id = ?1 ORDER BY w.created_at`,
     ).bind(id),
   ]);
   const byReview = new Map<string, any[]>();
@@ -161,6 +170,11 @@ export async function getPlace(env: Env, id: string) {
   return {
     ...place,
     creator,
+    /** 想吃: who saved this place to try it, oldest first */
+    wanters: (wanters as any[]).map((u) => ({
+      user: { id: u.id, name: u.name, username: u.username, avatar_url: u.avatar_url },
+      created_at: u.created_at as number,
+    })),
     reviews: (reviews as any[]).map((r) => ({
       id: r.id,
       verdict: (r.verdict ?? null) as Verdict | null,
@@ -184,6 +198,8 @@ export interface PlaceInput {
   google_url?: string;
   google_place_id?: string;
   tabelog_url?: string;
+  /** Also save it to your 想吃 list (createPlace only) */
+  want?: boolean;
 }
 
 function validPrefecture(p: unknown): string | undefined {
@@ -243,7 +259,10 @@ export async function createPlace(env: Env, user: User, input: PlaceInput) {
   }
 
   const dup = await findDuplicate(env, { google_place_id: info.google_place_id, tabelog_url: info.tabelog_url, name, lat, lng });
-  if (dup) return { place: await getPlace(env, dup), created: false, warnings: info.warnings };
+  if (dup) {
+    if (input.want === true) await setWant(env, user, dup, true);
+    return { place: await getPlace(env, dup), created: false, warnings: info.warnings };
+  }
 
   // Prefecture / municipality for the area filter: explicit input › links › address › reverse geocode
   let address = clean(input.address) ?? info.address;
@@ -285,6 +304,7 @@ export async function createPlace(env: Env, user: User, input: PlaceInput) {
       info.tabelog_image ?? null,
     )
     .run();
+  if (input.want === true) await env.DB.prepare("INSERT OR IGNORE INTO wants (user_id, place_id) VALUES (?1, ?2)").bind(user.id, id).run();
   await touch(env);
   return { place: await getPlace(env, id), created: true, warnings: info.warnings };
 }
@@ -379,6 +399,19 @@ export async function updatePlace(env: Env, user: User, id: string, input: Place
     await touch(env);
   }
   return getPlace(env, id);
+}
+
+/** 想吃: save a place you haven't eaten at yet, or take it off your list. */
+export async function setWant(env: Env, user: User, placeId: string, want: boolean) {
+  if (want) {
+    const place = await env.DB.prepare("SELECT id FROM places WHERE id = ?1").bind(placeId).first();
+    if (!place) throw new HttpError(404, "店铺不存在");
+    const res = await env.DB.prepare("INSERT OR IGNORE INTO wants (user_id, place_id) VALUES (?1, ?2)").bind(user.id, placeId).run();
+    if (res.meta.changes) await touch(env);
+  } else {
+    const res = await env.DB.prepare("DELETE FROM wants WHERE user_id = ?1 AND place_id = ?2").bind(user.id, placeId).run();
+    if (res.meta.changes) await touch(env);
+  }
 }
 
 export async function refreshPlace(env: Env, id: string, opts: { strict?: boolean; cron?: boolean } = {}) {
@@ -604,6 +637,8 @@ export async function createReview(
 
   const id = newId(12);
   await env.DB.batch([
+    // Posting means you've been: the place comes off your 想吃 list
+    env.DB.prepare("DELETE FROM wants WHERE user_id = ?1 AND place_id = ?2").bind(user.id, placeId),
     env.DB.prepare("INSERT INTO reviews (id, place_id, user_id, verdict, body) VALUES (?1, ?2, ?3, ?4, ?5)").bind(
       id,
       placeId,
@@ -710,6 +745,7 @@ export async function deletePlace(env: Env, user: User, id: string, admin = fals
   await env.DB.batch([
     env.DB.prepare("DELETE FROM photos WHERE review_id IN (SELECT id FROM reviews WHERE place_id = ?1)").bind(id),
     env.DB.prepare("DELETE FROM reviews WHERE place_id = ?1").bind(id),
+    env.DB.prepare("DELETE FROM wants WHERE place_id = ?1").bind(id),
     env.DB.prepare("DELETE FROM places WHERE id = ?1").bind(id),
   ]);
   for (let i = 0; i < results.length; i += 500) await env.PHOTOS.delete(results.slice(i, i + 500).flatMap((p) => [p.r2_key, altKey(p.r2_key)]));

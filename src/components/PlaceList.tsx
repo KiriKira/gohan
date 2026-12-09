@@ -2,14 +2,15 @@ import type { PlaceSummary } from "../api";
 import { Pic } from "./Pic";
 import { timeAgo } from "../api";
 import { navigate } from "../router";
-import { VERDICT_META, NO_VERDICT } from "../verdict";
+import { VERDICT_META, NO_VERDICT, WANT } from "../verdict";
 import { ExternalRatings, VerdictPill } from "./Ratings";
 import { t } from "../i18n";
 import { ExtImg } from "./ExtImg";
 import type { SortMode } from "../filtering";
 
-export function PlaceCard({ p }: { p: PlaceSummary }) {
+export function PlaceCard({ p, meId }: { p: PlaceSummary; meId?: number | null }) {
   const m = p.verdict ? VERDICT_META[p.verdict] : NO_VERDICT;
+  const iWant = meId != null && p.want_by.includes(meId);
   return (
     <button className="card" onClick={() => navigate(`/p/${p.id}`)}>
       <div className="card-thumb" style={{ "--c": m.color } as React.CSSProperties}>
@@ -22,6 +23,11 @@ export function PlaceCard({ p }: { p: PlaceSummary }) {
       <div className="card-body">
         <div className="card-title">
           <span className="name">{p.name}</span>
+          {iWant && (
+            <span className="want-mark" title={t("想吃")} aria-label={t("想吃")}>
+              {WANT.emoji}
+            </span>
+          )}
         </div>
         <div className="card-meta">
           {[p.genre, p.area].filter(Boolean).join(" · ") || "　"}
@@ -43,6 +49,8 @@ export function PlaceList({
   places,
   total,
   filtered,
+  wantOnly,
+  meId,
   sort,
   onSort,
   inView,
@@ -51,6 +59,9 @@ export function PlaceList({
   places: PlaceSummary[];
   total: number;
   filtered: boolean;
+  /** The 我想吃 filter is on */
+  wantOnly: boolean;
+  meId: number | null;
   sort: SortMode;
   onSort(s: SortMode): void;
   inView: boolean;
@@ -83,7 +94,7 @@ export function PlaceList({
       </div>
       {places.length === 0 ? (
         <div className="empty">
-          <div className="empty-emoji">{inView && total > 0 ? "🗺️" : "🍜"}</div>
+          <div className="empty-emoji">{inView && total > 0 ? "🗺️" : wantOnly ? WANT.emoji : "🍜"}</div>
           {total === 0 ? (
             <>
               <p>{t("还没有人记录吃过的店")}</p>
@@ -98,12 +109,17 @@ export function PlaceList({
                 {t("显示全部")}
               </button>
             </>
+          ) : wantOnly ? (
+            <>
+              <p>{t("想吃清单还是空的")}</p>
+              <p className="muted small">{t("在店铺页点 🤤 加进来")}</p>
+            </>
           ) : (
             <p>{t("没有符合条件的店")}</p>
           )}
         </div>
       ) : (
-        places.map((p) => <PlaceCard key={p.id} p={p} />)
+        places.map((p) => <PlaceCard key={p.id} p={p} meId={meId} />)
       )}
     </div>
   );

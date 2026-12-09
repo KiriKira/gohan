@@ -221,6 +221,20 @@ export const JA: Record<string, string> = {
   "吊销「{name}」？": "「{name}」を無効にしますか？",
   吊销: "無効にする",
   关闭: "閉じる",
+
+  // 想吃 (want to eat)
+  想吃: "行きたい",
+  只看我想吃的店: "自分の「行きたい」だけ表示",
+  想吃清单还是空的: "「行きたい」リストはまだ空です",
+  "在店铺页点 🤤 加进来": "お店のページの 🤤 で追加できます",
+  已从想吃移除: "「行きたい」から外しました",
+  "已加到想吃 🤤": "「行きたい」に追加しました 🤤",
+  从想吃移除: "「行きたい」から外す",
+  "{names} 想吃": "{names} が行きたい",
+  "拖动调整宽度，双击恢复": "ドラッグで幅を調整、ダブルクリックで元に戻す",
+  我: "自分",
+  "、": "、",
+  " 等 {n} 人": " など {n} 人",
 };
 
 export const EN: Record<string, string> = {
@@ -495,4 +509,18 @@ export const EN: Record<string, string> = {
   カフェ: "Cafés",
   パン: "Bakeries",
   スイーツ: "Sweets",
+
+  // 想吃 (want to eat)
+  想吃: "Want to try",
+  只看我想吃的店: "Only places on my want-to-try list",
+  想吃清单还是空的: "Your want-to-try list is empty",
+  "在店铺页点 🤤 加进来": "Tap 🤤 on a place to add it",
+  已从想吃移除: "Removed from your want-to-try list",
+  "已加到想吃 🤤": "Added to your want-to-try list 🤤",
+  从想吃移除: "Remove from your want-to-try list",
+  "{names} 想吃": "{names} want to try it",
+  "拖动调整宽度，双击恢复": "Drag to resize, double-click to reset",
+  我: "Me",
+  "、": ", ",
+  " 等 {n} 人": " and others ({n})",
 };

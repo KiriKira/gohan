@@ -9,6 +9,7 @@ import { ExtImg } from "./ExtImg";
 import { GENRE_NAMES } from "../genres";
 import { PREFECTURES } from "../../shared/jp";
 import { areaName, t } from "../i18n";
+import { WANT } from "../verdict";
 
 interface Props {
   id: string;
@@ -30,6 +31,7 @@ export function PlacePanel({ id, me, canPost, admin, version, onChanged, toast, 
   const stripRef = useWheelX<HTMLDivElement>();
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [wantBusy, setWantBusy] = useState(false);
 
   useEffect(() => {
     let live = true;
@@ -65,6 +67,20 @@ export function PlacePanel({ id, me, canPost, admin, version, onChanged, toast, 
   // The place itself is edited by whoever added it, and by admins
   const canEdit = canPost && !!me && (place.created_by === me.id || admin);
   const othersPosted = place.reviews.some((r) => r.user.id !== me?.id);
+  const iWant = !!me && place.want_by.includes(me.id);
+
+  const toggleWant = async () => {
+    setWantBusy(true);
+    try {
+      setPlace(await api.want(place.id, !iWant));
+      onChanged();
+      toast(iWant ? t("已从想吃移除") : t("已加到想吃 🤤"));
+    } catch (e) {
+      toast((e as Error).message);
+    } finally {
+      setWantBusy(false);
+    }
+  };
   const canDelete = canEdit && (admin || !othersPosted);
 
   const refresh = async () => {
@@ -166,6 +182,18 @@ export function PlacePanel({ id, me, canPost, admin, version, onChanged, toast, 
         <>
           <ExternalRatings place={place} />
           <div className="detail-actions">
+            {canPost && (
+              <button
+                className={`btn want-btn ${iWant ? "on" : ""}`}
+                onClick={toggleWant}
+                disabled={wantBusy}
+                aria-pressed={iWant}
+                aria-label={t("想吃")}
+                title={iWant ? t("从想吃移除") : t("想吃")}
+              >
+                {WANT.emoji}
+              </button>
+            )}
             <a className="btn" href={directions} target="_blank" rel="noreferrer">
               {t("🧭 导航")}
             </a>
@@ -179,6 +207,25 @@ export function PlacePanel({ id, me, canPost, admin, version, onChanged, toast, 
             )}
           </div>
         </>
+      )}
+
+      {place.wanters.length > 0 && (
+        <div className="wanters">
+          <span className="wanters-faces">
+            {place.wanters.slice(0, 5).map((w) => (
+              <Avatar key={w.user.id} user={w.user} size={24} />
+            ))}
+          </span>
+          <span className="muted small">
+            {t("{names} 想吃", {
+              names:
+                place.wanters
+                  .slice(0, 3)
+                  .map((w) => (w.user.id === me?.id ? t("我") : w.user.name))
+                  .join(t("、")) + (place.wanters.length > 3 ? t(" 等 {n} 人", { n: place.wanters.length }) : ""),
+            })}
+          </span>
+        </div>
       )}
 
       <section className="friends">

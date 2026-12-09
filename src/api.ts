@@ -37,6 +37,8 @@ export interface PlaceSummary {
   cover: string | null;
   cover_alt: string | null;
   last_activity: number;
+  /** 想吃: ids of the people who saved this place to try, oldest first */
+  want_by: number[];
 }
 
 export interface Photo {
@@ -61,6 +63,7 @@ export interface Review {
 
 export interface PlaceDetail extends PlaceSummary {
   creator: User | null;
+  wanters: { user: User; created_at: number }[];
   reviews: Review[];
 }
 
@@ -181,6 +184,7 @@ export const api = {
   updatePlace: (id: string, body: Record<string, unknown>) => req<PlaceDetail>("PATCH", `/api/places/${id}`, body),
   deletePlace: (id: string) => req<{ ok: true }>("DELETE", `/api/places/${id}`),
   refresh: (id: string) => req<PlaceDetail>("POST", `/api/places/${id}/refresh`),
+  want: (id: string, on: boolean) => req<PlaceDetail>(on ? "PUT" : "DELETE", `/api/places/${id}/want`),
   resolve: (body: { google_url?: string; tabelog_url?: string }) => req<LinkInfo>("POST", "/api/resolve", body),
   search: (q: string, near?: { lat: number; lng: number }) =>
     req<{ results: Candidate[] }>(
