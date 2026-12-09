@@ -182,18 +182,6 @@ export function PlacePanel({ id, me, canPost, admin, version, onChanged, toast, 
         <>
           <ExternalRatings place={place} />
           <div className="detail-actions">
-            {canPost && (
-              <button
-                className={`btn want-btn ${iWant ? "on" : ""}`}
-                onClick={toggleWant}
-                disabled={wantBusy}
-                aria-pressed={iWant}
-                aria-label={t("想吃")}
-                title={iWant ? t("从想吃移除") : t("想吃")}
-              >
-                {WANT.emoji}
-              </button>
-            )}
             <a className="btn" href={directions} target="_blank" rel="noreferrer">
               {t("🧭 导航")}
             </a>
@@ -203,6 +191,18 @@ export function PlacePanel({ id, me, canPost, admin, version, onChanged, toast, 
             {(place.google_place_id || place.google_url || place.tabelog_url) && canPost && (
               <button className="btn" onClick={refresh} disabled={busy}>
                 {busy ? t("更新中…") : t("↻ 刷新评分")}
+              </button>
+            )}
+            {canPost && (
+              <button
+                className={`btn want-btn ${iWant ? "on" : ""}`}
+                onClick={toggleWant}
+                disabled={wantBusy}
+                aria-pressed={iWant}
+                aria-label={t("想吃")}
+                title={iWant ? t("从想吃移除") : t("想吃")}
+              >
+                <span className="want-emoji">{WANT.emoji}</span>
               </button>
             )}
           </div>

@@ -251,7 +251,7 @@ export function TopBar({ places, filters, setFilters, onRoll, rolling, onOpenPla
               title={t("只看我想吃的店")}
               aria-label={t("只看我想吃的店")}
             >
-              {WANT.emoji}
+              <span className="want-emoji">{WANT.emoji}</span>
             </button>
           )}
         </div>
