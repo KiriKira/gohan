@@ -20,6 +20,7 @@ import {
   type PlaceSummary,
 } from "./service";
 import { burst, meter, usageToday, type Cost } from "./limits";
+import { afterReviewSaved, refreshPage, siteOrigin } from "./feed";
 import { HttpError, VERDICT_LABEL, parseVerdict, type Verdict } from "./util";
 import { regionOf } from "../shared/jp";
 
@@ -287,7 +288,15 @@ async function photosFromArgs(env: Env, user: User, urls: unknown[], b64: unknow
   return ids;
 }
 
-async function callTool(env: Env, me: Me, origin: string, name: string, args: any): Promise<unknown> {
+async function callTool(
+  env: Env,
+  me: Me,
+  origin: string,
+  name: string,
+  args: any,
+  later: (p: Promise<unknown>) => void,
+): Promise<unknown> {
+  const site = siteOrigin(env, origin);
   const user = me.user;
   if (!TOOLS.some((t) => t.name === name)) throw new RpcError(-32602, `Unknown tool: ${name}`);
   const cost = toolCost(name, args);
@@ -360,6 +369,7 @@ async function callTool(env: Env, me: Me, origin: string, name: string, args: an
         },
         me.admin,
       );
+      later(refreshPage(env, site, String(args.place_id)));
       return detail(p, origin, me);
     }
     case "upload_photos": {
@@ -381,6 +391,7 @@ async function callTool(env: Env, me: Me, origin: string, name: string, args: an
         body: args.comment ?? args.body,
         photo_ids: ids,
       });
+      later(afterReviewSaved(env, site, id));
       return { review_id: id, place: detail(await getPlace(env, String(args.place_id)), origin, me) };
     }
     case "update_review": {
@@ -391,10 +402,11 @@ async function callTool(env: Env, me: Me, origin: string, name: string, args: an
         add_photo_ids: [...(Array.isArray(args.add_photo_ids) ? args.add_photo_ids : []), ...uploaded],
         remove_photo_ids: args.remove_photo_ids,
       });
+      later(afterReviewSaved(env, site, String(args.review_id)));
       return { review_id: args.review_id, place: detail(await getPlace(env, placeId), origin, me) };
     }
     case "delete_review":
-      await deleteReview(env, user, String(args.review_id));
+      later(refreshPage(env, site, await deleteReview(env, user, String(args.review_id))));
       return { deleted: args.review_id };
     default:
       throw new RpcError(-32602, `Unknown tool: ${name}`);
@@ -438,7 +450,7 @@ async function handleMessage(c: Context<AppEnv>, msg: any) {
         break;
       case "tools/call": {
         try {
-          const data = await callTool(c.env, me, origin, params?.name, params?.arguments ?? {});
+          const data = await callTool(c.env, me, origin, params?.name, params?.arguments ?? {}, (p) => c.executionCtx.waitUntil(p));
           result = {
             content: [{ type: "text", text: JSON.stringify(data, null, 2) }],
             structuredContent: data && typeof data === "object" && !Array.isArray(data) ? data : { result: data },

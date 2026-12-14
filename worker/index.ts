@@ -31,6 +31,7 @@ import { HttpError, parseVerdict } from "./util";
 import { requestLang, tr } from "./i18n";
 import { pageResponse } from "./og";
 import { backfillAlts } from "./alt";
+import { afterReviewSaved, feedCron, refreshPage, retirePage, siteOrigin, verifyPhotoSig } from "./feed";
 import { BROWSER_CRON_MS } from "./links";
 
 const app = new Hono<AppEnv>();
@@ -70,19 +71,28 @@ app.all("/mcp", mcpHandler);
 app.post("/telegram/webhook", telegramWebhook);
 
 // ---------- photos (served from R2) ----------
-app.get("/photos/*", requireViewer, async (c) => {
-  const key = decodeURIComponent(new URL(c.req.url).pathname.slice("/photos/".length));
-  const obj = await c.env.PHOTOS.get(key);
-  if (!obj) return c.notFound();
+async function servePhoto(env: Env, key: string, shared: boolean) {
+  const obj = await env.PHOTOS.get(key);
+  if (!obj) return new Response("Not found", { status: 404 });
   const headers = new Headers();
   obj.writeHttpMetadata(headers);
   headers.set("etag", obj.httpEtag);
   // Members-only photos must not end up in shared caches
-  headers.set(
-    "cache-control",
-    (await getViewMode(c.env)) === "public" ? "public, max-age=31536000, immutable" : "private, max-age=31536000, immutable",
-  );
+  headers.set("cache-control", `${shared ? "public" : "private"}, max-age=31536000, immutable`);
   return new Response(obj.body, { headers });
+}
+
+app.get("/photos/*", requireViewer, async (c) => {
+  const key = decodeURIComponent(new URL(c.req.url).pathname.slice("/photos/".length));
+  return servePhoto(c.env, key, (await getViewMode(c.env)) === "public");
+});
+
+/** Signed links used on Telegraph pages: work without logging in, whatever the view mode */
+app.get("/pub/photos/:sig/*", async (c) => {
+  const sig = c.req.param("sig");
+  const key = decodeURIComponent(new URL(c.req.url).pathname.slice(`/pub/photos/${sig}/`.length));
+  if (!(await verifyPhotoSig(c.env, sig, key))) return c.notFound();
+  return servePhoto(c.env, key, true);
 });
 
 // ---------- API ----------
@@ -172,12 +182,17 @@ api.post("/places", requireUser, async (c) => {
   return c.json(res, res.created ? 201 : 200);
 });
 
-api.patch("/places/:id", requireUser, async (c) =>
-  c.json(await updatePlace(c.env, c.get("user")!, c.req.param("id"), await c.req.json(), !!c.get("access")?.admin)),
-);
+const origin = (c: { env: Env; req: { url: string } }) => siteOrigin(c.env, new URL(c.req.url).origin);
+
+api.patch("/places/:id", requireUser, async (c) => {
+  const place = await updatePlace(c.env, c.get("user")!, c.req.param("id"), await c.req.json(), !!c.get("access")?.admin);
+  c.executionCtx.waitUntil(refreshPage(c.env, origin(c), c.req.param("id")));
+  return c.json(place);
+});
 
 api.delete("/places/:id", requireUser, async (c) => {
-  await deletePlace(c.env, c.get("user")!, c.req.param("id"), !!c.get("access")?.admin);
+  const page = await deletePlace(c.env, c.get("user")!, c.req.param("id"), !!c.get("access")?.admin);
+  c.executionCtx.waitUntil(retirePage(c.env, origin(c), page));
   return c.json({ ok: true });
 });
 
@@ -199,16 +214,19 @@ api.delete("/places/:id/want", requireUser, async (c) => {
 
 api.post("/places/:id/reviews", requireUser, async (c) => {
   const id = await createReview(c.env, c.get("user")!, c.req.param("id"), await c.req.json());
+  c.executionCtx.waitUntil(afterReviewSaved(c.env, origin(c), id));
   return c.json({ id, place: await getPlace(c.env, c.req.param("id")) }, 201);
 });
 
 api.patch("/reviews/:id", requireUser, async (c) => {
   const placeId = await updateReview(c.env, c.get("user")!, c.req.param("id"), await c.req.json());
+  c.executionCtx.waitUntil(afterReviewSaved(c.env, origin(c), c.req.param("id")));
   return c.json({ ok: true, place: await getPlace(c.env, placeId) });
 });
 
 api.delete("/reviews/:id", requireUser, async (c) => {
-  await deleteReview(c.env, c.get("user")!, c.req.param("id"));
+  const placeId = await deleteReview(c.env, c.get("user")!, c.req.param("id"));
+  c.executionCtx.waitUntil(refreshPage(c.env, origin(c), placeId));
   return c.json({ ok: true });
 });
 
@@ -327,8 +345,9 @@ export default {
     ctx.waitUntil(
       Promise.all([
         // Browser Run allows one call every 10 s: ratings first, then WebP copies of agents' AVIF photos
+        // …then the feed: Telegraph pages of photos that just got a copy, messages that didn't go out
         refreshStaleRatings(env, 4).then(async () => {
-          await backfillAlts(env, BROWSER_CRON_MS);
+          await feedCron(env, await backfillAlts(env, BROWSER_CRON_MS));
         }),
         backfillAreas(env, 3),
         backfillGooglePlaceIds(env, 20),

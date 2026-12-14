@@ -48,7 +48,8 @@ async function setAlt(env: Env, id: string, key: string) {
   await env.DB.prepare("UPDATE photos SET alt_key = ?1 WHERE id = ?2").bind(key, id).run();
 }
 
-async function convert(env: Env, todo: Pending[], budgetMs: number): Promise<number> {
+/** Returns the ids of the photos that got a copy. */
+async function convert(env: Env, todo: Pending[], budgetMs: number): Promise<string[]> {
   const imgs: string[] = [];
   for (const p of todo) {
     const obj = await env.PHOTOS.get(p.r2_key);
@@ -59,21 +60,21 @@ async function convert(env: Env, todo: Pending[], budgetMs: number): Promise<num
     const b64 = Buffer.from(await obj.arrayBuffer()).toString("base64");
     imgs.push(`<img data-id="${p.id}" src="data:${obj.httpMetadata?.contentType ?? "image/avif"};base64,${b64}">`);
   }
-  if (!imgs.length) return 0;
+  if (!imgs.length) return [];
 
   const res = await browserAction(env, budgetMs, "content", {
     html: `<!doctype html><body>${imgs.join("")}<script>${SCRIPT}</script></body>`,
     waitForSelector: { selector: "#out", timeout: 20_000 },
   });
-  if (!res) return 0;
+  if (!res) return [];
   const data = (await res.json()) as { success: boolean; result?: string };
   const json = data.result?.match(/<pre id="out">([^<]*)<\/pre>/)?.[1];
   if (!json) {
     console.warn("alt: no result");
-    return 0;
+    return [];
   }
   const out = JSON.parse(json.replace(/&quot;/g, '"').replace(/&amp;/g, "&")) as Record<string, string | null>;
-  let done = 0;
+  const done: string[] = [];
   for (const p of todo) {
     if (!(p.id in out)) continue;
     const webp = out[p.id];
@@ -86,18 +87,21 @@ async function convert(env: Env, todo: Pending[], budgetMs: number): Promise<num
       httpMetadata: { contentType: "image/webp", cacheControl: "public, max-age=31536000, immutable" },
     });
     await setAlt(env, p.id, key);
-    done++;
+    done.push(p.id);
   }
   return done;
 }
 
-/** Cron: one batch of AVIF photos in posts that have no copy yet, newest first. */
-export async function backfillAlts(env: Env, budgetMs: number) {
+/** Cron: one batch of AVIF photos in posts that have no copy yet, newest first. Returns the converted ids. */
+export async function backfillAlts(env: Env, budgetMs: number): Promise<string[]> {
   const { results } = await env.DB.prepare(
     `SELECT id, r2_key FROM photos WHERE review_id IS NOT NULL AND alt_key IS NULL AND lower(r2_key) LIKE '%.avif'
      ORDER BY created_at DESC LIMIT ?1`,
   )
     .bind(BATCH)
     .all<Pending>();
-  if (results.length) console.log("alt backfill", await convert(env, results, budgetMs), "of", results.length);
+  if (!results.length) return [];
+  const done = await convert(env, results, budgetMs);
+  console.log("alt backfill", done.length, "of", results.length);
+  return done;
 }

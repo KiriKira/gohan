@@ -710,7 +710,7 @@ export async function updateReview(
 }
 
 export async function deleteReview(env: Env, user: User, id: string) {
-  const r = await env.DB.prepare("SELECT user_id FROM reviews WHERE id = ?1").bind(id).first<{ user_id: number }>();
+  const r = await env.DB.prepare("SELECT user_id, place_id FROM reviews WHERE id = ?1").bind(id).first<{ user_id: number; place_id: string }>();
   if (!r) throw new HttpError(404, "点评不存在");
   if (r.user_id !== user.id) throw new HttpError(403, "只能删除自己的点评");
   const { results } = await env.DB.prepare("SELECT r2_key FROM photos WHERE review_id = ?1").bind(id).all<{ r2_key: string }>();
@@ -720,6 +720,7 @@ export async function deleteReview(env: Env, user: User, id: string) {
   ]);
   if (results.length) await env.PHOTOS.delete(results.flatMap((p) => [p.r2_key, altKey(p.r2_key)]));
   await touch(env);
+  return r.place_id;
 }
 
 /**
@@ -728,10 +729,10 @@ export async function deleteReview(env: Env, user: User, id: string) {
  */
 export async function deletePlace(env: Env, user: User, id: string, admin = false) {
   const p = await env.DB.prepare(
-    "SELECT created_by, (SELECT COUNT(*) FROM reviews WHERE place_id = places.id AND user_id != ?2) AS others FROM places WHERE id = ?1",
+    "SELECT created_by, telegraph_path, (SELECT COUNT(*) FROM reviews WHERE place_id = places.id AND user_id != ?2) AS others FROM places WHERE id = ?1",
   )
     .bind(id, user.id)
-    .first<{ created_by: number | null; others: number }>();
+    .first<{ created_by: number | null; telegraph_path: string | null; others: number }>();
   if (!p) throw new HttpError(404, "店铺不存在");
   if (!admin) {
     if (p.created_by !== user.id) throw new HttpError(403, "只有添加者和管理员可以删除");
@@ -750,6 +751,8 @@ export async function deletePlace(env: Env, user: User, id: string, admin = fals
   ]);
   for (let i = 0; i < results.length; i += 500) await env.PHOTOS.delete(results.slice(i, i + 500).flatMap((p) => [p.r2_key, altKey(p.r2_key)]));
   await touch(env);
+  /** Its Telegraph page, to blank */
+  return p.telegraph_path;
 }
 
 // ---------- one-time upload links (for agents: curl a file without knowing the token) ----------

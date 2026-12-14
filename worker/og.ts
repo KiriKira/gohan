@@ -1,6 +1,6 @@
 import type { Env } from "./env";
 import { getViewMode } from "./settings";
-import type { Verdict } from "./util";
+import { VERDICT_BADGE as VERDICT, type Verdict } from "./util";
 import { COMPATIBLE } from "./alt";
 
 /*
@@ -27,7 +27,6 @@ export function isCrawler(req: Request): boolean {
 
 const SITE = "Go飯";
 const HOME_DESC = "朋友们在日本吃过的店：🔥必吃 / 👌可吃 / 🍙果腹 / 💩拉完了";
-const VERDICT: Record<Verdict, string> = { must: "🔥 必吃", ok: "👌 可吃", filler: "🍙 果腹", bad: "💩 拉完了" };
 
 interface Meta {
   title: string;
@@ -83,6 +82,28 @@ export async function pageResponse(req: Request, env: Env): Promise<Response> {
   return new Response(res.body, { status: 200, headers });
 }
 
+/** "拉面 · 東京都 渋谷 ｜ 食べログ 3.58 · Google 4.1" */
+export function placeFacts(place: Record<string, any>): string {
+  const where = [place.genre, [place.prefecture, place.area].filter(Boolean).join(" ")].filter(Boolean).join(" · ");
+  const ratings = [
+    place.tabelog_rating ? `食べログ ${Number(place.tabelog_rating).toFixed(2)}` : null,
+    place.google_rating ? `Google ${Number(place.google_rating).toFixed(1)}` : null,
+  ].filter(Boolean);
+  return [where, ratings.join(" · ")].filter(Boolean).join(" ｜ ");
+}
+
+/** "🔥 必吃×2 👌 可吃×1": each friend's latest verdict counts, as on the map. Reviews newest first. */
+export function verdictTally(reviews: { user_id: number; verdict: Verdict | null }[]): string {
+  const latest = new Map<number, Verdict>();
+  for (const r of reviews) if (r.verdict && !latest.has(r.user_id)) latest.set(r.user_id, r.verdict);
+  const counts: Record<string, number> = {};
+  for (const v of latest.values()) counts[v] = (counts[v] ?? 0) + 1;
+  return (Object.keys(VERDICT) as Verdict[])
+    .filter((v) => counts[v])
+    .map((v) => `${VERDICT[v]}×${counts[v]}`)
+    .join(" ");
+}
+
 async function placeMeta(env: Env, id: string, url: URL): Promise<Partial<Meta>> {
   const place = await env.DB.prepare(
     `SELECT id, name, genre, area, prefecture, address, google_rating, google_count, tabelog_rating, tabelog_count,
@@ -93,13 +114,7 @@ async function placeMeta(env: Env, id: string, url: URL): Promise<Partial<Meta>>
     .first<Record<string, any>>();
   if (!place) return {};
   const pageUrl = new URL(`/p/${place.id}`, url).href;
-  const where = [place.genre, [place.prefecture, place.area].filter(Boolean).join(" ")].filter(Boolean).join(" · ");
-  const ratings = [
-    place.tabelog_rating ? `食べログ ${Number(place.tabelog_rating).toFixed(2)}` : null,
-    place.google_rating ? `Google ${Number(place.google_rating).toFixed(1)}` : null,
-  ].filter(Boolean);
-
-  const facts = [where, ratings.join(" · ")].filter(Boolean).join(" ｜ ");
+  const facts = placeFacts(place);
   const meta: Partial<Meta> = { title: place.name, url: pageUrl, type: "article", description: facts || HOME_DESC };
   if (place.tabelog_image) meta.image = place.tabelog_image;
 
@@ -117,15 +132,7 @@ async function placeMeta(env: Env, id: string, url: URL): Promise<Partial<Meta>>
     ).bind(id),
   ]) as [D1Result<any>, D1Result<any>];
 
-  // Each friend's latest verdict counts, as on the map
-  const latest = new Map<number, Verdict>();
-  for (const r of reviews) if (r.verdict && !latest.has(r.user_id)) latest.set(r.user_id, r.verdict);
-  const counts: Record<string, number> = {};
-  for (const v of latest.values()) counts[v] = (counts[v] ?? 0) + 1;
-  const tally = (Object.keys(VERDICT) as Verdict[])
-    .filter((v) => counts[v])
-    .map((v) => `${VERDICT[v]}×${counts[v]}`)
-    .join(" ");
+  const tally = verdictTally(reviews);
   const quote = reviews.find((r) => r.body?.trim());
   meta.description = [
     tally,
