@@ -15,6 +15,10 @@ export interface Env {
   TELEGRAM_GROUP_ID?: string;
   /** Optional: post approval requests somewhere other than the group */
   TELEGRAM_NOTIFY_CHAT_ID?: string;
+  /** Where new reviews are announced (with a Telegraph copy for Instant View). Empty = off. */
+  TELEGRAM_FEED_CHAT_ID?: string;
+  /** The site's public origin, e.g. https://gohan.openkiri.zip (links in Telegram, cron jobs) */
+  SITE_URL?: string;
   /** Only for tests against a mock Bot API */
   TELEGRAM_API_BASE?: string;
   /** Manual whitelist: always allowed, comma separated Telegram user ids */

@@ -2,6 +2,7 @@ import type { Context } from "hono";
 import type { AppEnv, Env } from "./env";
 import { decide, loadAccessRow } from "./access";
 import { checkGroup, esc, groupId, tg, webhookSecret } from "./telegram";
+import { previewCommand, siteOrigin } from "./feed";
 
 async function isReviewer(env: Env, userId: number) {
   const admins = (env.ADMIN_TELEGRAM_IDS ?? "").split(/[,\s]+/).filter(Boolean);
@@ -50,6 +51,19 @@ export async function telegramWebhook(c: Context<AppEnv>) {
         parse_mode: "HTML",
         reply_parameters: { message_id: msg.message_id },
       });
+      return c.json({ ok: true });
+    }
+
+    // /preview [place link]: admins see what a feed message looks like, in this chat
+    const preview = msg?.text?.match(/^\/preview(?:@\w+)?(?:\s+(.*))?$/s);
+    if (preview && msg.from) {
+      const reply = (text: string) =>
+        tg(c.env, "sendMessage", { chat_id: msg.chat.id, text, reply_parameters: { message_id: msg.message_id } });
+      if (!(await isReviewer(c.env, msg.from.id))) await reply("只有管理员可以用 /preview");
+      else {
+        const err = await previewCommand(c.env, siteOrigin(c.env, origin)!, msg.chat.id, (preview[1] ?? "").trim());
+        if (err) await reply(err);
+      }
       return c.json({ ok: true });
     }
 

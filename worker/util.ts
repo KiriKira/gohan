@@ -40,6 +40,8 @@ export const VERDICT_LABEL: Record<Verdict, string> = {
   filler: "果腹",
   bad: "拉完了",
 };
+/** Label with its emoji, for link previews and Telegram */
+export const VERDICT_BADGE: Record<Verdict, string> = { must: "🔥 必吃", ok: "👌 可吃", filler: "🍙 果腹", bad: "💩 拉完了" };
 
 /** Accepts both the English keys and the Chinese labels. */
 export function parseVerdict(v: unknown): Verdict | null {

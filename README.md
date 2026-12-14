@@ -130,6 +130,8 @@ npx wrangler login
 | `TELEGRAM_CLIENT_ID` | OIDC 的 client id，留空则取 bot token 冒号前的数字 |
 | `TELEGRAM_GROUP_ID` | 朋友群的 chat id（形如 `-100…`），群成员自动通过 |
 | `TELEGRAM_NOTIFY_CHAT_ID` | 审批消息发到哪里，留空则发到上面的群 |
+| `TELEGRAM_FEED_CHAT_ID` | 新点评通知发到哪里（群或私聊的 chat id），留空 = 不发，见「Telegram 新点评通知」 |
+| `SITE_URL` | 站点地址，如 `https://gohan.openkiri.zip`，通知和 Telegraph 页面里的链接用 |
 | `ALLOWED_TELEGRAM_IDS` | 白名单，逗号分隔的 Telegram 数字 id |
 | `ADMIN_TELEGRAM_IDS` | 网站管理员，逗号分隔 |
 | `VIEW_MODE` | `members`（仅成员可看）或 `public`，网页里改过后以网页为准 |
@@ -233,6 +235,24 @@ cover: $body//figure[has-class("cover")]
 @remove: $body//address
 ```
 
+## Telegram 新点评通知（Telegraph + Instant View）
+
+Telegram 只给有 Instant View 模板的域名显示 INSTANT VIEW 按钮，我们的域名还没被收录，但 telegra.ph 一直有。所以有新点评时，bot 往 `TELEGRAM_FEED_CHAT_ID` 发一条消息：
+
+- 文字：店名、类型 · 地区、评价和点评人、点评原文（可展开的引用）、照片数，末尾两个链接「在 Go飯 打开」和「⚡ Instant View」。
+- 链接预览固定用 Telegraph 页面，所以消息下面的卡片带 INSTANT VIEW 按钮。
+
+细节：
+
+- 每家店一个 Telegraph 页面（`places.telegraph_path`），在第一次发通知时创建。以后店铺或点评有改动就编辑同一页，所以旧消息里的链接打开的也是最新内容。删除店铺后页面会被清空（Telegraph 不能删页）。
+- 页面包括封面、评价分布、评分、地址、链接，以及全部点评和照片（最多约 60 KB，放不下的点评显示为一个回到 Go飯 的链接）。
+- **Telegraph 页面不受「仅成员」限制**：有链接的人都能看到朋友的点评和照片。照片走签名链接 `/pub/photos/<签名>/<key>`，不用登录就能打开；签名由 bot token 派生，换 token 后旧链接失效，页面下次更新时会换成新链接。
+- 一条点评只通知一次（`reviews.announced_at`）。只有照片、还没有评价和文字的点评先不发，等第一次补上评价或文字时再发。上线前的点评都算已通知。
+- 发送失败的通知由每小时的 cron 重试（14 天内的点评，每次最多 2 条）。agent 上传的 AVIF 照片转好 WebP 后，cron 也会顺手更新对应的页面。
+- Telegraph 账号在第一次用时自动创建，access token 存在 D1 `settings` 表的 `telegraph_token` 里。
+- 管理员给 bot 发 `/preview [店铺链接或 id]`，bot 会在当前聊天里发一条该店最新点评的通知样式（不带参数则用全站最新一条），不算正式通知。
+- `TELEGRAM_FEED_CHAT_ID` 留空即关闭通知；`SITE_URL` 是消息和页面里链接用的站点地址。
+
 ## 目录
 
 ```
@@ -241,7 +261,8 @@ worker/        Cloudflare Worker
   auth.ts      Telegram OIDC、会话、令牌
   access.ts    准入：群成员 / 白名单 / 审批
   telegram.ts  Bot API（查群成员、发审批消息、webhook）
-  webhook.ts   Telegram webhook：审批按钮、/chatid
+  webhook.ts   Telegram webhook：审批按钮、/chatid、/preview
+  feed.ts      新点评通知：Telegraph 页面、群消息、签名照片链接
   settings.ts  站点设置（浏览权限开关）
   og.ts        链接预览（Open Graph）与 Instant View 用的 HTML
   alt.ts       AVIF 照片的 WebP 副本（老浏览器和 Telegram 用；agent 上传的由 Browser Run 转换）
