@@ -43,7 +43,7 @@
     "TELEGRAM_NOTIFY_CHAT_ID": "445203219",
     // Announce new reviews here, with a Telegraph copy of the place for Instant View.
     // Empty = off. Admins can also send /preview [place link] to the bot to see a message.
-    "TELEGRAM_FEED_CHAT_ID": "445203219",
+    "TELEGRAM_FEED_CHAT_ID": "-1001283715476",
     // The site's public origin, for links in Telegram messages and the cron
     "SITE_URL": "https://gohan.openkiri.zip",
     // Manual whitelist: comma separated Telegram user ids that are always allowed
