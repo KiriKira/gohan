@@ -235,6 +235,19 @@ export const JA: Record<string, string> = {
   我: "自分",
   "、": "、",
   " 等 {n} 人": " など {n} 人",
+
+  // admin: Google usage
+  "Google 查询额度": "Google 検索枠",
+  "按 Google 的太平洋时间计，北京时间约 16:00 / 日本时间约 17:00 重置；每个 key 每天最多 {n} 次。":
+    "Google の太平洋時間で集計し、日本時間 17:00 ごろにリセット。キーごとに 1 日 {n} 回まで。",
+  今天合计: "今日の合計",
+  网页: "Web",
+  后台任务: "バックグラウンド",
+  "主 key": "メインキー",
+  "备用 key": "予備キー",
+  "（今天已停用）": "（今日は停止中）",
+  "（限流暂停中）": "（制限で一時停止中）",
+  "失败 {n}": "失敗 {n}",
 };
 
 export const EN: Record<string, string> = {
@@ -523,4 +536,17 @@ export const EN: Record<string, string> = {
   我: "Me",
   "、": ", ",
   " 等 {n} 人": " and others ({n})",
+
+  // admin: Google usage
+  "Google 查询额度": "Google lookups",
+  "按 Google 的太平洋时间计，北京时间约 16:00 / 日本时间约 17:00 重置；每个 key 每天最多 {n} 次。":
+    "Counted by Google's Pacific-time day, resetting around 17:00 Japan time; at most {n} a day per key.",
+  今天合计: "Today in total",
+  网页: "Website",
+  后台任务: "Background jobs",
+  "主 key": "Main key",
+  "备用 key": "Fallback key",
+  "（今天已停用）": " (off for today)",
+  "（限流暂停中）": " (paused, rate-limited)",
+  "失败 {n}": "{n} failed",
 };

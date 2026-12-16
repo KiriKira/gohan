@@ -120,6 +120,17 @@ export interface Usage {
   limit: { calls: number; writes: number; photos: number; lookups: number };
 }
 
+/** Admin: Google Places API calls per Pacific-time day (see worker/google.ts) */
+export interface GoogleUsage {
+  day: string;
+  keys: number;
+  budget_per_key: number;
+  capacity: number;
+  shares: { cron: number; agents: number };
+  today: { total: number; by_key: number[]; by_src: Partial<Record<"web" | "mcp" | "api" | "cron", number>>; paused: ("day" | "short" | null)[] };
+  rows: { day: string; src: string; op: string; key_idx: number; calls: number; errors: number }[];
+}
+
 export interface Access {
   status: "ok" | "pending" | "rejected";
   via: "open" | "whitelist" | "group" | "approved" | null;
@@ -174,6 +185,7 @@ export const api = {
   setSiteSettings: (body: { view_mode: "public" | "members" }) =>
     req<{ view_mode: "public" | "members" }>("PUT", "/api/admin/settings", body),
   requestAccess: (note: string) => req("POST", "/api/access/request", { note }),
+  googleUsage: () => req<GoogleUsage>("GET", "/api/admin/google"),
   members: () => req<{ members: Member[] }>("GET", "/api/admin/members"),
   decide: (id: number, action: "approve" | "reject" | "revoke") =>
     req<{ members: Member[] }>("POST", `/api/admin/members/${id}`, { action }),

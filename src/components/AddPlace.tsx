@@ -29,6 +29,8 @@ export function AddPlace({ googleEnabled, mapCenter, pickLocation, onCreated, to
   const [info, setInfo] = useState<LinkInfo | null>(null);
   const [resolving, setResolving] = useState(false);
   const [placeId, setPlaceId] = useState<string | null>(null);
+  /** The Google link `info` was resolved from: its place id is passed on when saving */
+  const [resolvedGoogle, setResolvedGoogle] = useState("");
   const [form, setForm] = useState({ name: "", genre: "", area: "", address: "" });
   const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -64,6 +66,7 @@ export function AddPlace({ googleEnabled, mapCenter, pickLocation, onCreated, to
         const res = await api.resolve({ google_url: g || undefined, tabelog_url: tb || undefined });
         if (my !== seq.current) return;
         setInfo(res);
+        setResolvedGoogle(g);
         setPlaceId(null);
         setForm({ name: res.name ?? "", genre: res.genre ?? "", area: res.area ?? "", address: res.address ?? "" });
         setCoords(res.lat != null && res.lng != null ? { lat: res.lat, lng: res.lng } : null);
@@ -115,7 +118,12 @@ export function AddPlace({ googleEnabled, mapCenter, pickLocation, onCreated, to
         lng: coords!.lng,
         google_url: mode === "link" && isGoogle(google) ? google.trim() : undefined,
         tabelog_url: isTabelog(tabelog) ? tabelog.trim() : undefined,
-        google_place_id: placeId ?? undefined,
+        // Link mode: the place id from the preview, so saving looks the place up by id (and the
+        // server's cache from the preview answers it) instead of resolving the link again
+        google_place_id:
+          placeId ??
+          (mode === "link" && isGoogle(google) && resolvedGoogle === google.trim() ? info?.google_place_id : undefined) ??
+          undefined,
       });
       onCreated();
       if (res.created) {
@@ -306,31 +314,48 @@ function GoogleSearch({ center, onPick, selected }: { center(): { lat: number; l
   const [q, setQ] = useState("");
   const [results, setResults] = useState<Candidate[]>([]);
   const [loading, setLoading] = useState(false);
+  const [err, setErr] = useState("");
+  // Every search is a paid Google call: search what was typed once it rests (not every pause in
+  // the middle of a word), ignore spacing-only changes, and remember answers for this visit
+  const key = q.normalize("NFKC").replace(/\s+/g, " ").trim();
+  const seen = useRef(new Map<string, Candidate[]>());
   useEffect(() => {
-    if (q.trim().length < 2) {
+    if (key.length < 2) {
       setResults([]);
+      return;
+    }
+    const hit = seen.current.get(key);
+    if (hit) {
+      setResults(hit);
+      setLoading(false);
       return;
     }
     let live = true;
     setLoading(true);
+    setErr("");
     const timer = setTimeout(async () => {
       try {
-        const r = await api.search(q, center());
+        const r = await api.search(key, center());
+        seen.current.set(key, r.results);
         if (live) setResults(r.results);
+      } catch (e) {
+        // e.g. today's Google budget is used up: say so instead of showing nothing
+        if (live) setErr((e as Error).message);
       } finally {
         if (live) setLoading(false);
       }
-    }, 400);
+    }, 800);
     return () => {
       live = false;
       clearTimeout(timer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [q]);
+  }, [key]);
   return (
     <div className="stack">
       <input className="search-input" autoFocus placeholder={t("店名 + 地区，例如「すしざんまい 築地」")} value={q} onChange={(e) => setQ(e.target.value)} />
       {loading && <div className="resolving">{t("搜索中…")}</div>}
+      {err && <p className="warn">{err}</p>}
       <ul className="candidates">
         {results.map((c) => (
           <li key={c.google_place_id}>

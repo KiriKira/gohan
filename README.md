@@ -96,7 +96,8 @@ npx wrangler login
 3. **Google 评分（推荐）**
    - 在 Google Cloud 启用 **Places API (New)**，建一个只允许 Places API 的 key。
    - `npx wrangler secret put GOOGLE_MAPS_API_KEY`
-   - 可选：`npx wrangler secret put GOOGLE_MAPS_API_KEY_FALLBACK` 放第二个 key。第一个 key 被限流或额度用完（429/403）时自动换用第二个，被限流的 key 歇 1 分钟再试。
+   - 可选：`npx wrangler secret put GOOGLE_MAPS_API_KEY_FALLBACK` 放第二个 key。第一个 key 被限流或额度用完（429/403）时自动换用第二个；被拒的 key 暂停 10 分钟，Google 说是每日额度用完（或 key 被拒，403）时停到太平洋时间当天结束。
+   - 每日预算：`GOOGLE_DAILY_BUDGET`（每个 key 每个太平洋日，默认 90，低于 Demo Key 的 100）。两个 key 在同一个 Google Cloud 项目里时设成一半。Cron 最多用当天总额的 30 %，MCP / API 令牌合计 50 %，剩下的留给网页。管理员在 设置 › Google 查询额度 里能看到当天和最近 7 天按入口（网页 / MCP / API / Cron）、接口和 SKU（`details.enterprise`、`searchText.pro` …）、key 分开的调用数；每次调用在 Workers 日志里还有一行 `places call`。
    - 没有 key 也能用：仍会从链接里解析店名和坐标，只是没有 Google 评分和搜索。
 
 4. **上线**
@@ -183,11 +184,11 @@ claude mcp add --transport http gohan https://<你的域名>/mcp --header "Autho
 | 免费额度 | 对应的设计 |
 | --- | --- |
 | Workers 每天 10 万次请求 | 全站令牌请求每天最多 2 万次，给网页留出 8 成；每人每天 1000 次调用（管理员 3 倍，下同） |
-| 每次请求 10 ms CPU、50 个外部子请求 | 图片走一次性上传链接直接 `curl`，不在 JSON 里传大段 base64（base64 每次最多 6 张、每张约 1.5 MB，整个请求不超过 6 MB）；agent / 脚本上传的图服务器不会再压缩，所以每张上限 2 MB（网页上传在浏览器里压成 AVIF，上限 12 MB）；每次最多 6 个图片 URL；MCP 请求体上限 6 MB、批量最多 10 条；Cron 每小时只刷新 4 家 |
+| 每次请求 10 ms CPU、50 个外部子请求 | 图片走一次性上传链接直接 `curl`，不在 JSON 里传大段 base64（base64 每次最多 6 张、每张约 1.5 MB，整个请求不超过 6 MB）；agent / 脚本上传的图服务器不会再压缩，所以每张上限 2 MB（网页上传在浏览器里压成 AVIF，上限 12 MB）；每次最多 6 个图片 URL；MCP 请求体上限 6 MB、批量最多 10 条；Cron 每小时只刷新 4 家食べログ、1 家 Google |
 | D1 每天 500 万行读 / 10 万行写 | 店铺列表按数据版本缓存在 Worker 内存里，重复搜索只读 1 行；每次计量只写 1 行；令牌的“上次使用时间”最多 10 分钟写一次；每人每天最多 300 次写入 |
 | R2 每月 100 万次写、10 GB 存储 | 每人每天最多 200 张照片；3 天没用上的上传自动清理；建议 agent 先把图缩到 2000 px 左右并转成 AVIF |
 | Browser Run 每天 10 分钟浏览器时间、每 10 秒 1 次 | 食べログ 拒绝 Workers 直接抓取（403），所以用 Browser Run 打开页面（关掉 JS 和图片，约 2 秒/页）。用量记在 D1，每天到 8 分钟就停；Cron 刷新只用前 4 分钟，给手动加店留余量。调用之间自动间隔 10 秒、撞到 429 重试一次；食べログ 页面、搜索结果和短链接展开结果都放进 Cache API（预览和真正添加只抓一次） |
-| Google Places API 自己的计费 | 会查 Google / 食べログ 的调用每人每天 100 次、全站 300 次（全站上限对管理员同样有效）；建议再在 Google Cloud 控制台给 key 设每日配额 |
+| Google Places API 的额度和计费 | 全站每日预算（见上面的 `GOOGLE_DAILY_BUDGET`），用完后不再调用 Google，提示第二天再来；令牌的 lookups 按实际 Google 调用次数计（每人每天 100 次、全站 300 次）；网页上的查询每人每分钟最多 15 次。Google 评分每 30 天刷新一次（Cron 每小时最多 1 家），食べログ 仍然 6 天；搜索框只列候选、不取评分（Pro SKU 而不是 Enterprise），评分在真正添加时查一次；Places 结果在 Cache API 里留 1 小时，预览和添加只查一次 |
 
 另有每分钟的突发限制（Cloudflare Rate Limiting 绑定，按机房计数，所以只是近似值）：每人每分钟 60 次请求、15 次写入，带 `Authorization` 头的请求每个 IP 每分钟 60 次（有人拿瞎编的令牌狂刷时，超出部分在查库之前就被挡掉）。如果部署时 Cloudflare 提示不支持 `ratelimits`，删掉 `wrangler.jsonc` 里这一段即可，每日额度照常生效。
 
