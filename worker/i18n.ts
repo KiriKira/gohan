@@ -56,6 +56,16 @@ const EXACT: Record<string, [string, string]> = {
   // limits
   "写得太快了，歇一分钟再继续": ["書き込みが速すぎます。1 分ほど待ってください", "Writing too fast, wait a minute"],
   "请求太频繁了，歇一分钟再继续": ["リクエストが多すぎます。1 分ほど待ってください", "Too many requests, wait a minute"],
+  "查得太快了，歇一分钟再继续": ["検索が速すぎます。1 分ほど待ってください", "Looking things up too fast, wait a minute"],
+  "今天的 Google 查询额度用完了，北京时间约 16:00 / 日本时间约 17:00 重置": [
+    "今日の Google 検索枠を使い切りました。日本時間 17:00 ごろにリセットされます",
+    "Today's Google lookups are used up; they reset around 17:00 Japan time",
+  ],
+  "Google 查询暂时被限流了，过几分钟再试": ["Google の検索が一時的に制限されています。数分後にもう一度お試しください", "Google lookups are rate-limited right now, try again in a few minutes"],
+  "今天留给 MCP / API 的 Google 查询额度用完了（网页上还能用），北京时间约 16:00 / 日本时间约 17:00 重置": [
+    "今日の MCP / API 向けの Google 検索枠を使い切りました（Web からはまだ使えます）。日本時間 17:00 ごろにリセットされます",
+    "Today's Google lookups for MCP / API are used up (the website still works); they reset around 17:00 Japan time",
+  ],
   "全站今天的 API 额度用完了，明天再来": ["今日のサイト全体の API 枠を使い切りました。また明日どうぞ", "The site's API quota for today is used up, try again tomorrow"],
   "全站今天的外部评分查询额度用完了，明天再来（网页上手动加店不受影响）": [
     "今日のサイト全体の評価取得枠を使い切りました。また明日どうぞ（Web からのお店の追加には影響しません）",
@@ -75,6 +85,10 @@ const EXACT: Record<string, [string, string]> = {
     "Couldn't load the Tabelog page (possibly rate-limited); it will be retried automatically",
   ],
   "Google 链接解析失败": ["Google のリンクを解析できませんでした", "Couldn't read the Google link"],
+  "Google 查询暂时不可用（今天的额度用完或被限流），这次没拿到 Google 评分，之后会自动补上": [
+    "Google の検索が一時的に使えません（今日の枠切れか制限中）。Google の評価は後で自動的に取得します",
+    "Google lookups are unavailable right now (today's quota is used up or rate-limited); the Google rating will be filled in automatically later",
+  ],
   食べログ链接解析失败: ["食べログのリンクを解析できませんでした", "Couldn't read the Tabelog link"],
 
   // places, reviews, photos

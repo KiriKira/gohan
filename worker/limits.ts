@@ -1,5 +1,6 @@
 import type { Env } from "./env";
 import { HttpError } from "./util";
+import { callCtx } from "./google";
 
 /*
  * Limits for API-token traffic (MCP and scripts), sized for the Cloudflare free plan:
@@ -13,7 +14,9 @@ import { HttpError } from "./util";
  *   2. Daily quota: one UPSERT into `usage` per metered call. Per user and for the whole site,
  *      reset at 00:00 UTC (09:00 JST), the same moment Cloudflare resets its daily limits.
  *
- * Friends using the website are not metered: the risk is a runaway agent or script.
+ * Friends using the website are not limited by these quotas (the risk is a runaway agent or
+ * script), only by a burst limit on lookups; their Google calls are counted in web_lookups.
+ * Google itself has its own daily budget on top of all this (google.ts).
  */
 
 export interface Usage {
@@ -55,14 +58,21 @@ export const today = () => new Date().toISOString().slice(0, 10);
 
 const LABEL: Record<keyof Usage, string> = { calls: "调用", writes: "写入", photos: "照片", lookups: "外部评分查询" };
 
-/** Short burst check. Missing binding (tests, older config) = no burst limit. */
-export async function burst(env: Env, key: string, kind: "any" | "write" = "any") {
-  const limiter = kind === "write" ? env.WRITE_LIMITER : env.TOKEN_LIMITER;
+const BURST_MSG = {
+  any: "请求太频繁了，歇一分钟再继续",
+  write: "写得太快了，歇一分钟再继续",
+  lookup: "查得太快了，歇一分钟再继续",
+};
+
+/**
+ * Short burst check. Missing binding (tests, older config) = no burst limit. "lookup" (website
+ * searches / link previews / refreshes) shares the write limiter's 15 a minute, under its own keys.
+ */
+export async function burst(env: Env, key: string, kind: "any" | "write" | "lookup" = "any") {
+  const limiter = kind === "any" ? env.TOKEN_LIMITER : env.WRITE_LIMITER;
   if (!limiter) return;
   const { success } = await limiter.limit({ key });
-  if (!success) {
-    throw new HttpError(429, kind === "write" ? "写得太快了，歇一分钟再继续" : "请求太频繁了，歇一分钟再继续");
-  }
+  if (!success) throw new HttpError(429, BURST_MSG[kind]);
 }
 
 /**
@@ -95,7 +105,43 @@ export async function meter(env: Env, userId: number, cost: Cost, admin = false)
   if (c.lookups > 0 && total.lookups > q.global.lookups) {
     throw new HttpError(429, "全站今天的外部评分查询额度用完了，明天再来（网页上手动加店不受影响）");
   }
+  const ctx = callCtx();
+  if (ctx) ctx.lookupsCharged += c.lookups;
   return used;
+}
+
+/**
+ * After a token request: a lookup is charged as 1 up front, but one link can take several Google
+ * calls (details, then a search, then a retry). Charge the difference, so `lookups` counts
+ * real Google calls. Never throws: the work is done by now.
+ */
+export async function settleLookups(env: Env, userId: number) {
+  const ctx = callCtx();
+  if (!ctx) return;
+  const extra = ctx.googleCalls - ctx.lookupsCharged;
+  if (extra <= 0) return;
+  ctx.lookupsCharged = ctx.googleCalls;
+  try {
+    await env.DB.prepare("UPDATE usage SET lookups = lookups + ?1 WHERE day = ?2 AND user_id = ?3").bind(extra, today(), userId).run();
+  } catch (e) {
+    console.warn("settle lookups", e);
+  }
+}
+
+/** Website: count the Google calls a person's request made (visibility only, no quota). */
+export async function recordWebLookups(env: Env, userId: number) {
+  const n = callCtx()?.googleCalls ?? 0;
+  if (!n) return;
+  try {
+    await env.DB.prepare(
+      `INSERT INTO usage (day, user_id, calls, writes, photos, lookups, web_lookups) VALUES (?1, ?2, 0, 0, 0, 0, ?3)
+       ON CONFLICT (day, user_id) DO UPDATE SET web_lookups = web_lookups + excluded.web_lookups`,
+    )
+      .bind(today(), userId, n)
+      .run();
+  } catch (e) {
+    console.warn("web lookups not recorded", e);
+  }
 }
 
 export async function usageToday(env: Env, userId: number, admin = false) {

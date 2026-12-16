@@ -19,7 +19,7 @@ import {
   updateReview,
   type PlaceSummary,
 } from "./service";
-import { burst, meter, usageToday, type Cost } from "./limits";
+import { burst, meter, settleLookups, usageToday, type Cost } from "./limits";
 import { afterReviewSaved, refreshPage, siteOrigin } from "./feed";
 import { HttpError, VERDICT_LABEL, parseVerdict, type Verdict } from "./util";
 import { regionOf } from "../shared/jp";
@@ -63,7 +63,8 @@ const TOOLS = [
   },
   {
     name: "search_google_places",
-    description: "Find a restaurant on Google Maps by name/keywords (needs the server's Google API key). Pass the returned google_place_id to add_place (or update_place); its google_url is only for people to click.",
+    description:
+      "Find a restaurant on Google Maps by name/keywords (needs the server's Google API key). Results carry no ratings (that lookup costs more): add_place fetches the rating when you pass the returned google_place_id (or update_place). Its google_url is only for people to click. Google lookups have a small daily budget: search once with a good query (name + area) rather than many variations.",
     inputSchema: {
       type: "object",
       properties: { query: { type: "string", description: "e.g. '一蘭 渋谷' or 'ramen near Shinjuku station'" } },
@@ -327,7 +328,7 @@ async function callTool(
     }
     case "search_google_places": {
       if (!googleKeys(env).length) throw new HttpError(400, "Server has no GOOGLE_MAPS_API_KEY configured");
-      return { results: await googleSearch(env, String(args.query ?? ""), undefined, 8) };
+      return { results: await googleSearch(env, String(args.query ?? ""), undefined, 8, "lite") };
     }
     case "add_place": {
       const res = await createPlace(env, user, {
@@ -519,8 +520,10 @@ export async function mcpHandler(c: Context<AppEnv>) {
   if (Array.isArray(body)) {
     if (body.length > 10) return c.json({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "At most 10 messages per batch" } }, 400);
     const out = (await Promise.all(body.map((m) => handleMessage(c, m)))).filter(Boolean);
+    await settleLookups(c.env, c.get("user")!.id);
     return out.length ? c.json(out) : c.body(null, 202);
   }
   const res = await handleMessage(c, body);
+  await settleLookups(c.env, c.get("user")!.id);
   return res ? c.json(res) : c.body(null, 202);
 }

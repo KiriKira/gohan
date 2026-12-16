@@ -26,7 +26,8 @@ import {
   updatePlace,
   updateReview,
 } from "./service";
-import { burst, meter, usageToday, type Cost } from "./limits";
+import { burst, meter, recordWebLookups, settleLookups, usageToday, type Cost } from "./limits";
+import { googleUsageReport, setSource, withSource } from "./google";
 import { HttpError, parseVerdict } from "./util";
 import { requestLang, tr } from "./i18n";
 import { pageResponse } from "./og";
@@ -110,13 +111,23 @@ function tokenCost(method: string, path: string): Cost {
 
 api.use("*", async (c, next) => {
   const user = c.get("user");
-  if (c.get("viaToken") && user) {
-    const cost = tokenCost(c.req.method, c.req.path);
+  if (!user) return next();
+  const cost = tokenCost(c.req.method, c.req.path);
+  if (c.get("viaToken")) {
+    setSource("api");
     await burst(c.env, `u:${user.id}`);
     if (cost.writes || cost.photos) await burst(c.env, `u:${user.id}`, "write");
     await meter(c.env, user.id, cost, !!c.get("access")?.admin);
+    await next();
+    await settleLookups(c.env, user.id);
+    return;
   }
+  // Website: searches, link previews, refreshes and saves that may call Google / Tabelog get a
+  // burst limit, and the Google calls they make are counted (usage.web_lookups)
+  if (!cost.lookups) return next();
+  await burst(c.env, `wl:${user.id}`, "lookup");
   await next();
+  await recordWebLookups(c.env, user.id);
 });
 
 api.get("/me", async (c) => {
@@ -154,6 +165,8 @@ api.put("/admin/settings", requireAdmin, async (c) => {
   await setViewMode(c.env, view_mode, c.get("user")!.id);
   return c.json({ view_mode });
 });
+
+api.get("/admin/google", requireAdmin, async (c) => c.json(await googleUsageReport(c.env, googleKeys(c.env).length)));
 
 api.get("/admin/members", requireAdmin, async (c) => c.json({ members: await listMembers(c.env) }));
 
@@ -244,14 +257,14 @@ api.post("/resolve", requireUser, async (c) => {
   return c.json({ ...info, existing_id: existing?.id ?? null });
 });
 
-/** Google place search (only when an API key is configured). */
+/** Google place search (only when an API key is configured). Candidates only: no ratings (cheaper SKU). */
 api.get("/search", requireUser, async (c) => {
   const q = c.req.query("q")?.trim();
   if (!q) return c.json({ results: [] });
   const lat = Number(c.req.query("lat"));
   const lng = Number(c.req.query("lng"));
   const near = Number.isFinite(lat) && Number.isFinite(lng) && c.req.query("lat") ? { lat, lng, radius: 3000 } : undefined;
-  return c.json({ results: await googleSearch(c.env, q, near, 6) });
+  return c.json({ results: await googleSearch(c.env, q, near, 6, "lite") });
 });
 
 api.post("/photos", requireUser, async (c) => {
@@ -338,12 +351,13 @@ export default {
     // The app's own pages: link-preview crawlers get og:* tags filled in, browsers the static file
     const path = new URL(req.url).pathname;
     if (path === "/" || path.startsWith("/p/")) return pageResponse(req, env);
-    return app.fetch(req, env, ctx);
+    // Entry point for the Google accounting (token API requests switch to "api" in the middleware)
+    return withSource(path === "/mcp" || path.startsWith("/mcp/") ? "mcp" : "web", () => app.fetch(req, env, ctx));
   },
   // Hourly, in small batches: the free plan allows 50 external fetches and 10 ms CPU per run
   async scheduled(_event, env, ctx) {
     ctx.waitUntil(
-      Promise.all([
+      withSource("cron", () => Promise.all([
         // Browser Run allows one call every 10 s: ratings first, then WebP copies of agents' AVIF photos
         // …then the feed: Telegraph pages of photos that just got a copy, messages that didn't go out
         refreshStaleRatings(env, 4).then(async () => {
@@ -352,7 +366,7 @@ export default {
         backfillAreas(env, 3),
         backfillGooglePlaceIds(env, 20),
         cleanup(env),
-      ]).catch((e) => console.error("cron", e)),
+      ])).catch((e) => console.error("cron", e)),
     );
   },
 } satisfies ExportedHandler<Env>;

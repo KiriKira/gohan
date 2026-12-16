@@ -1,9 +1,10 @@
 import type { Env, User } from "./env";
 import { altKey, needsAlt } from "./alt";
-import { classifyLink, distanceM, extractUrl, freshRatings, googleKeys, reresolveGoogle, resolveLinks, type LinkInfo } from "./links";
+import { GOOGLE_SKIPPED, classifyLink, distanceM, extractUrl, freshRatings, googleKeys, reresolveGoogle, resolveLinks, type LinkInfo } from "./links";
 import { HttpError, newId, now, parseVerdict, randomToken, sha256, type Verdict } from "./util";
 import { PREFECTURES, normalizeCity, normalizeText, parseJpAddress, regionOf } from "../shared/jp";
 import { reverseGeocode } from "./geocode";
+import { GoogleBudgetError } from "./google";
 
 /* Business logic shared by the REST API and the MCP endpoint. */
 
@@ -280,8 +281,8 @@ export async function createPlace(env: Env, user: User, input: PlaceInput) {
   const hasRatings = info.google_rating !== undefined || info.tabelog_rating !== undefined;
   await env.DB.prepare(
     `INSERT INTO places (id, name, address, area, genre, lat, lng, google_url, google_place_id, google_rating, google_count,
-       tabelog_url, tabelog_rating, tabelog_count, ratings_updated_at, created_by, prefecture, tabelog_image)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)`,
+       tabelog_url, tabelog_rating, tabelog_count, ratings_updated_at, created_by, prefecture, tabelog_image, google_rated_at)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)`,
   )
     .bind(
       id,
@@ -302,6 +303,7 @@ export async function createPlace(env: Env, user: User, input: PlaceInput) {
       user.id,
       prefecture ?? null,
       info.tabelog_image ?? null,
+      info.google_place_id && info.google_rating !== undefined ? now() : null,
     )
     .run();
   if (input.want === true) await env.DB.prepare("INSERT OR IGNORE INTO wants (user_id, place_id) VALUES (?1, ?2)").bind(user.id, id).run();
@@ -368,16 +370,19 @@ export async function updatePlace(env: Env, user: User, id: string, input: Place
       set("google_place_id", info.google_place_id ?? (newPid ? pid : null));
       set("google_rating", info.google_rating ?? null);
       set("google_count", info.google_count ?? null);
+      set("google_rated_at", info.google_place_id ? now() : null);
     } else if (gChanged) {
       set("google_url", null);
       set("google_place_id", null);
       set("google_rating", null);
       set("google_count", null);
+      set("google_rated_at", null);
     } else if (!cur.google_place_id && info.google_place_id) {
       set("google_url", info.google_url ?? null);
       set("google_place_id", info.google_place_id);
       set("google_rating", info.google_rating ?? null);
       set("google_count", info.google_count ?? null);
+      set("google_rated_at", now());
     }
     if (t !== undefined && t !== cur.tabelog_url) {
       set("tabelog_url", t ? info.tabelog_url ?? null : null);
@@ -414,24 +419,60 @@ export async function setWant(env: Env, user: User, placeId: string, want: boole
   }
 }
 
-export async function refreshPlace(env: Env, id: string, opts: { strict?: boolean; cron?: boolean } = {}) {
+/**
+ * Re-fetch a place's ratings. The cron calls it for one side at a time (google: false for the
+ * Tabelog round, tabelog: false for the Google one); a manual refresh asks both, but skips
+ * Google when its rating is less than a day old. Returns googleSkipped when the Google budget
+ * stopped it: the place then stays due.
+ */
+export async function refreshPlace(
+  env: Env,
+  id: string,
+  opts: { strict?: boolean; cron?: boolean; google?: boolean; tabelog?: boolean } = {},
+) {
   const p = await env.DB.prepare(
-    "SELECT id, name, lat, lng, google_url, google_place_id, tabelog_url FROM places WHERE id = ?1",
+    "SELECT id, name, lat, lng, google_url, google_place_id, tabelog_url, google_rated_at FROM places WHERE id = ?1",
   )
     .bind(id)
-    .first<{ id: string; name: string; lat: number; lng: number; google_url: string | null; google_place_id: string | null; tabelog_url: string | null }>();
+    .first<{
+      id: string;
+      name: string;
+      lat: number;
+      lng: number;
+      google_url: string | null;
+      google_place_id: string | null;
+      tabelog_url: string | null;
+      google_rated_at: number | null;
+    }>();
   if (!p) throw new HttpError(404, "店铺不存在");
-  const r = await freshRatings(env, p, { cron: opts.cron });
+  let google = opts.google !== false;
+  if (google && !opts.cron && p.google_place_id && p.google_rated_at && now() - p.google_rated_at < 86400) google = false;
+  const tabelog = opts.tabelog !== false && !!p.tabelog_url;
+  const { ratings: r, googleSkipped, googleTried } = await freshRatings(env, p, { cron: opts.cron, google, tabelog });
   await dropTakenGoogle(env, id, r);
-  const cols = Object.keys(r);
-  if (!cols.length && opts.strict) throw new HttpError(502, "评分抓取失败，稍后再试");
-  await env.DB.prepare(
-    `UPDATE places SET ${[...cols.map((c, i) => `${c} = ?${i + 1}`), `ratings_updated_at = ?${cols.length + 1}`].join(", ")}
-     WHERE id = ?${cols.length + 2}`,
-  )
-    .bind(...cols.map((c) => (r as any)[c]), now(), id)
-    .run();
-  if (cols.length) await touch(env);
+  const cols: string[] = Object.keys(r);
+  const values: unknown[] = cols.map((c) => (r as any)[c]);
+  if (!cols.length && opts.strict && (googleTried || googleSkipped || tabelog)) {
+    throw googleSkipped && !tabelog ? new GoogleBudgetError(GOOGLE_SKIPPED) : new HttpError(502, "评分抓取失败，稍后再试");
+  }
+  // Each side has its own clock: a Google attempt that was made (even a failed one) waits 30
+  // days, a skipped one stays due. ratings_updated_at is the Tabelog clock / last refresh.
+  if (googleTried) {
+    cols.push("google_rated_at");
+    values.push(now());
+  }
+  // (the cron's Google round leaves the Tabelog clock alone)
+  if (tabelog || (googleTried && (!opts.cron || !p.tabelog_url))) {
+    cols.push("ratings_updated_at");
+    values.push(now());
+  }
+  if (cols.length) {
+    await env.DB.prepare(`UPDATE places SET ${cols.map((c, i) => `${c} = ?${i + 1}`).join(", ")} WHERE id = ?${cols.length + 1}`)
+      .bind(...values, id)
+      .run();
+  }
+  if (Object.keys(r).length) await touch(env);
+  return { googleSkipped };
 }
 
 /** The re-resolved Google place may already belong to another entry (a duplicate): keep it apart. */
@@ -450,8 +491,8 @@ async function dropTakenGoogle(env: Env, id: string, r: { google_place_id?: stri
 
 /**
  * Cron: places with a Google link but no place id (pasted ?cid= / search links, or Google was
- * rate-limited when they were added). Google calls only, no Browser Run; a failed one is
- * retried after a week.
+ * rate-limited / out of budget when they were added). Google calls only, no Browser Run; a
+ * failed one is retried after a week. Stops at the cron's share of the Google budget.
  */
 export async function backfillGooglePlaceIds(env: Env, batch = 20) {
   if (!googleKeys(env).length) return;
@@ -463,35 +504,67 @@ export async function backfillGooglePlaceIds(env: Env, batch = 20) {
     .bind(now() - 7 * 86400, batch)
     .all<{ id: string; name: string; lat: number; lng: number; google_url: string }>();
   let fixed = 0;
+  let tried = 0;
   for (const p of results) {
-    const r = await reresolveGoogle(env, p);
+    let r: Awaited<ReturnType<typeof reresolveGoogle>>;
+    try {
+      r = await reresolveGoogle(env, p);
+    } catch (e) {
+      if (e instanceof GoogleBudgetError) break; // not checked: try again in a later run
+      throw e;
+    }
+    tried++;
     await dropTakenGoogle(env, p.id, r);
     const cols = Object.keys(r) as (keyof typeof r)[];
     const sets = [...cols.map((c, i) => `${c} = ?${i + 1}`), `google_checked_at = ?${cols.length + 1}`];
+    if (r.google_place_id) sets.push(`google_rated_at = ?${cols.length + 1}`);
     await env.DB.prepare(`UPDATE places SET ${sets.join(", ")} WHERE id = ?${cols.length + 2}`)
       .bind(...cols.map((c) => r[c] ?? null), now(), p.id)
       .run();
     if (r.google_place_id) fixed++;
   }
-  if (results.length) console.log("google backfill", fixed, "of", results.length);
+  if (results.length) console.log("google backfill", fixed, "of", tried, tried < results.length ? "(budget)" : "");
   if (fixed) await touch(env);
 }
 
-/** Cron: refresh the stalest ratings (Tabelog is polite-rate-limited by keeping batches small). */
-export async function refreshStaleRatings(env: Env, batch = 4) {
-  const { results } = await env.DB.prepare(
-    `SELECT id FROM places WHERE (google_place_id IS NOT NULL OR tabelog_url IS NOT NULL)
-       AND COALESCE(ratings_updated_at, 0) < ?1 ORDER BY COALESCE(ratings_updated_at, 0) LIMIT ?2`,
-  )
-    .bind(now() - 6 * 86400, batch)
-    .all<{ id: string }>();
-  for (const { id } of results) {
-    try {
-      await refreshPlace(env, id, { cron: true });
-    } catch (e) {
-      console.warn("refresh failed", id, e);
+/** Google ratings barely move: refreshed monthly, a few a day (each one is an Enterprise call). */
+export const GOOGLE_REFRESH_DAYS = 30;
+/** Tabelog pages come through Browser Run (its own daily budget), weekly-ish as before. */
+export const TABELOG_REFRESH_DAYS = 6;
+
+/**
+ * Cron: refresh the stalest ratings, each side on its own schedule. Google: at most
+ * `googleBatch` per run (24 a day at 1), and never past the cron's share of the Google budget.
+ * Tabelog: small batches to stay polite and inside the Browser Run budget.
+ */
+export async function refreshStaleRatings(env: Env, tabelogBatch = 4, googleBatch = 1) {
+  const run = async (sql: string, days: number, batch: number, opts: { google: boolean; tabelog: boolean }) => {
+    const { results } = await env.DB.prepare(sql).bind(now() - days * 86400, batch).all<{ id: string }>();
+    for (const { id } of results) {
+      try {
+        const { googleSkipped } = await refreshPlace(env, id, { cron: true, ...opts });
+        if (googleSkipped) break;
+      } catch (e) {
+        console.warn("refresh failed", id, e);
+      }
     }
+  };
+  if (googleKeys(env).length && googleBatch > 0) {
+    await run(
+      `SELECT id FROM places WHERE google_place_id IS NOT NULL AND COALESCE(google_rated_at, 0) < ?1
+        ORDER BY COALESCE(google_rated_at, 0) LIMIT ?2`,
+      GOOGLE_REFRESH_DAYS,
+      googleBatch,
+      { google: true, tabelog: false },
+    );
   }
+  await run(
+    `SELECT id FROM places WHERE tabelog_url IS NOT NULL AND COALESCE(ratings_updated_at, 0) < ?1
+      ORDER BY COALESCE(ratings_updated_at, 0) LIMIT ?2`,
+    TABELOG_REFRESH_DAYS,
+    tabelogBatch,
+    { google: false, tabelog: true },
+  );
 }
 
 // ---------- reviews & photos ----------

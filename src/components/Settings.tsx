@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, timeAgo, type Access, type Usage, type User } from "../api";
+import { api, timeAgo, type Access, type GoogleUsage as GoogleUsageData, type Usage, type User } from "../api";
 import { navigate } from "../router";
 import { Avatar } from "./Ratings";
 import { AccessBadge, Members, PendingNotice, SiteSettings } from "./Access";
@@ -47,8 +47,76 @@ export function Settings({ me, access, note, onRefresh, onLogout, toast }: Props
       {access.status !== "ok" && <PendingNotice access={access} note={note} onRefresh={onRefresh} toast={toast} />}
       {access.admin && <SiteSettings onChanged={onRefresh} toast={toast} />}
       {access.admin && <Members toast={toast} />}
+      {access.admin && <GoogleUsage />}
       {access.status === "ok" && <McpTokens toast={toast} />}
     </div>
+  );
+}
+
+/** Admin: today's Google Places calls against the budget, by entry point and key; the last 7 days. */
+function GoogleUsage() {
+  const [u, setU] = useState<GoogleUsageData | null>(null);
+  useEffect(() => {
+    api.googleUsage().then(setU, () => {});
+  }, []);
+  if (!u || !u.keys) return null;
+  const src = u.today.by_src;
+  const bars: [string, number, number][] = [
+    [t("今天合计"), u.today.total, u.capacity],
+    [t("网页"), src.web ?? 0, u.capacity],
+    ["MCP / API", (src.mcp ?? 0) + (src.api ?? 0), u.shares.agents],
+    [t("后台任务"), src.cron ?? 0, u.shares.cron],
+    ...u.today.by_key.map(
+      (n, i) =>
+        [
+          (i === 0 ? t("主 key") : t("备用 key")) +
+            (u.today.paused[i] === "day" ? t("（今天已停用）") : u.today.paused[i] === "short" ? t("（限流暂停中）") : ""),
+          n,
+          u.budget_per_key,
+        ] as [string, number, number],
+    ),
+  ];
+  const days = new Map<string, { total: number; errors: number; ops: Map<string, number> }>();
+  for (const r of u.rows) {
+    const d = days.get(r.day) ?? { total: 0, errors: 0, ops: new Map() };
+    d.total += r.calls;
+    d.errors += r.errors;
+    d.ops.set(r.op, (d.ops.get(r.op) ?? 0) + r.calls);
+    days.set(r.day, d);
+  }
+  return (
+    <section>
+      <h3>{t("Google 查询额度")}</h3>
+      <p className="muted small">
+        {t("按 Google 的太平洋时间计，北京时间约 16:00 / 日本时间约 17:00 重置；每个 key 每天最多 {n} 次。", { n: u.budget_per_key })}
+      </p>
+      <div className="usage">
+        <div className="usage-grid">
+          {bars.map(([label, n, max]) => (
+            <div key={label} className="usage-item">
+              <div className="usage-bar">
+                <span style={{ width: `${Math.min(100, (n / Math.max(1, max)) * 100)}%` }} />
+              </div>
+              <div className="small">
+                {label} <b>{n}</b>
+                <span className="muted"> / {max}</span>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+      {days.size > 0 && (
+        <div className="small">
+          {[...days].map(([day, d]) => (
+            <div key={day} className="muted">
+              <b>{day}</b> {d.total}
+              {d.errors ? ` (${t("失败 {n}", { n: d.errors })})` : ""} ·{" "}
+              {[...d.ops].map(([op, n]) => `${op} ${n}`).join(" · ")}
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
   );
 }
 

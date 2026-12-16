@@ -1,5 +1,6 @@
 import type { Env } from "./env";
 import { normalizeCity, parseJpAddress } from "../shared/jp";
+import { GoogleBudgetError, MSG_GOOGLE_DAY, MSG_GOOGLE_PAUSED, gate, isDailyRefusal, pauseKey, recordCall } from "./google";
 
 /*
  * Turns Google Maps / Tabelog links into place info + public ratings.
@@ -195,6 +196,11 @@ export function parseGoogleUrl(url: string) {
 
 // ---------- Google Places API (New) ----------
 
+/*
+ * Field masks decide the SKU (and Google's price): rating / userRatingCount make any call
+ * "Enterprise". Lookups that save a place need them; the search box only lists candidates,
+ * so it asks for the "Pro" fields alone and the rating is fetched once, when the place is added.
+ */
 const PLACE_FIELDS = [
   "id",
   "displayName",
@@ -206,6 +212,16 @@ const PLACE_FIELDS = [
   "primaryTypeDisplayName",
   "addressComponents",
 ];
+const LITE_FIELDS = PLACE_FIELDS.filter((f) => f !== "rating" && f !== "userRatingCount");
+const ENTERPRISE_FIELDS = new Set(["rating", "userRatingCount"]);
+
+/** "enterprise" or "pro": what the field mask is billed as (for the logs and google_usage). */
+function tierOf(fields: string[]) {
+  return fields.some((f) => ENTERPRISE_FIELDS.has(f)) ? "enterprise" : "pro";
+}
+
+/** Places results are kept this long (Cache API, per data centre): a preview and the save that follows share them. */
+const GOOGLE_TTL = 3600;
 
 interface GPlace {
   id: string;
@@ -270,56 +286,90 @@ export function googleKeys(env: Env): string[] {
   return [env.GOOGLE_MAPS_API_KEY, env.GOOGLE_MAPS_API_KEY_FALLBACK].filter((k): k is string => !!k?.trim()).map((k) => k.trim());
 }
 
-// Keys that just hit a rate limit / quota error are skipped for a minute (per isolate)
-const keyCooldown = new Map<string, number>();
-
-/** Calls the Places API, moving on to the next key when one is rate-limited or out of quota. */
-async function placesFetch(env: Env, url: string, init: RequestInit & { headers: Record<string, string> }) {
+/**
+ * Calls the Places API within the daily budget (google.ts): counted and logged per entry point,
+ * moving on to the fallback key when one is rate-limited or out of quota. Throws
+ * GoogleBudgetError when no key may be used, or when every key tried was refused.
+ */
+async function placesFetch(
+  env: Env,
+  op: "details" | "searchText",
+  fields: string[],
+  url: string,
+  init: RequestInit & { headers: Record<string, string> },
+) {
   const keys = googleKeys(env);
-  const fresh = keys.filter((k) => (keyCooldown.get(k) ?? 0) < Date.now());
-  const order = fresh.length ? fresh : keys;
+  const usable = await gate(env, keys.length);
+  const opName = `${op}.${tierOf(fields)}`;
   let res: Response | undefined;
-  for (const [i, key] of order.entries()) {
-    res = await fetch(url, { ...init, headers: { ...init.headers, "X-Goog-Api-Key": key } });
-    if (res.ok || i === order.length - 1) break;
-    // 429 = rate limit; 403 = quota exceeded / key disabled or restricted: worth trying the other key
-    if (res.status !== 429 && res.status !== 403) break;
-    console.warn("places key", i, res.status, (await res.text()).slice(0, 200));
-    keyCooldown.set(key, Date.now() + 60_000);
+  let daily = true;
+  for (const i of usable) {
+    const t0 = Date.now();
+    res = await fetch(url, { ...init, headers: { ...init.headers, "X-Goog-Api-Key": keys[i] } });
+    await recordCall(env, opName, i, res.status, Date.now() - t0);
+    // 429 = rate limit / quota; 403 = quota exceeded, key disabled or restricted: try the other key
+    if (res.status !== 429 && res.status !== 403) return res;
+    const body = await res.text();
+    console.warn("places key", i, res.status, body.slice(0, 300));
+    const wholeDay = isDailyRefusal(res.status, body);
+    daily &&= wholeDay;
+    await pauseKey(env, i, wholeDay);
   }
-  return res!;
+  throw new GoogleBudgetError(daily ? MSG_GOOGLE_DAY : MSG_GOOGLE_PAUSED);
 }
+
+const detailsKey = (placeId: string, fields: string[]) => `gdetails:${placeId}:${fields.join(",")}`;
 
 async function googleDetails(env: Env, placeId: string, fields = PLACE_FIELDS): Promise<GPlace | null> {
   if (!googleKeys(env).length) return null;
-  const res = await placesFetch(env, `https://places.googleapis.com/v1/places/${encodeURIComponent(placeId)}?languageCode=ja`, {
+  const cached =
+    (await cacheGet<GPlace>(detailsKey(placeId, fields))) ??
+    // A full lookup (preview / search) also answers a ratings-only one
+    (fields !== PLACE_FIELDS && fields.every((f) => PLACE_FIELDS.includes(f)) ? await cacheGet<GPlace>(detailsKey(placeId, PLACE_FIELDS)) : null);
+  if (cached) return cached;
+  const res = await placesFetch(env, "details", fields, `https://places.googleapis.com/v1/places/${encodeURIComponent(placeId)}?languageCode=ja`, {
     headers: { "X-Goog-FieldMask": fields.join(",") },
   });
   if (!res.ok) {
     console.warn("places details", res.status, await res.text());
     return null;
   }
-  return res.json();
+  const place = (await res.json()) as GPlace;
+  await cachePut(detailsKey(placeId, fields), place, GOOGLE_TTL);
+  return place;
 }
 
+/**
+ * Text search. "full" results carry ratings (Enterprise), for lookups that save a place;
+ * "lite" ones don't (Pro), for listing candidates. Same query, same results for an hour.
+ */
 export async function googleSearch(
   env: Env,
   query: string,
   near?: { lat: number; lng: number; radius?: number },
   limit = 5,
+  mode: "full" | "lite" = "full",
 ): Promise<PlaceCandidate[]> {
   if (!googleKeys(env).length) return [];
-  const body: Record<string, unknown> = { textQuery: query, languageCode: "ja", regionCode: "JP", pageSize: limit };
+  const q = query.normalize("NFKC").replace(/\s+/g, " ").trim();
+  if (!q) return [];
+  const fields = mode === "full" ? PLACE_FIELDS : LITE_FIELDS;
+  // ~100 m grid: a map nudge doesn't make it a new search
+  const where = near ? `${near.lat.toFixed(3)},${near.lng.toFixed(3)},${near.radius ?? 500}` : "-";
+  const key = `gsearch:${mode}:${limit}:${where}:${q}`;
+  const cached = await cacheGet<GPlace[]>(key);
+  if (cached) return cached.map(fromGPlace);
+  const body: Record<string, unknown> = { textQuery: q, languageCode: "ja", regionCode: "JP", pageSize: limit };
   if (near) {
     body.locationBias = {
       circle: { center: { latitude: near.lat, longitude: near.lng }, radius: near.radius ?? 500 },
     };
   }
-  const res = await placesFetch(env, "https://places.googleapis.com/v1/places:searchText", {
+  const res = await placesFetch(env, "searchText", fields, "https://places.googleapis.com/v1/places:searchText", {
     method: "POST",
     headers: {
       "content-type": "application/json",
-      "X-Goog-FieldMask": PLACE_FIELDS.map((f) => `places.${f}`).join(","),
+      "X-Goog-FieldMask": fields.map((f) => `places.${f}`).join(","),
     },
     body: JSON.stringify(body),
   });
@@ -327,8 +377,11 @@ export async function googleSearch(
     console.warn("places search", res.status, await res.text());
     return [];
   }
-  const data = (await res.json()) as { places?: GPlace[] };
-  return (data.places ?? []).map(fromGPlace);
+  const places = ((await res.json()) as { places?: GPlace[] }).places ?? [];
+  await cachePut(key, places, GOOGLE_TTL);
+  // Full results double as details: saving the place right after needs no second call
+  if (mode === "full") for (const p of places) await cachePut(detailsKey(p.id, PLACE_FIELDS), p, GOOGLE_TTL);
+  return places.map(fromGPlace);
 }
 
 /** What we already know about the place, for links that carry no name (e.g. maps.google.com/?cid=…). */
@@ -376,23 +429,29 @@ async function resolveGoogle(env: Env, raw: string, info: LinkInfo, knownPlaceId
     return;
   }
   let cand: PlaceCandidate | undefined;
-  if (parsed.placeId) {
-    const d = await googleDetails(env, parsed.placeId);
-    if (d) cand = fromGPlace(d);
-  }
   const hintNear = hint.lat !== undefined && hint.lng !== undefined ? { lat: hint.lat, lng: hint.lng, radius: 300 } : undefined;
   const near = parsed.lat !== undefined ? { lat: parsed.lat, lng: parsed.lng!, radius: 300 } : hintNear;
-  if (!cand && parsed.query) {
-    cand = await searchMatching(env, parsed.query, near, parsed.cid);
-    // "店名 住所" can be too specific: retry with the name alone
-    if (!cand && parsed.name && parsed.name !== parsed.query) cand = await searchMatching(env, parsed.name, near, parsed.cid);
-  }
-  // A link without a name or place id (maps.google.com/?cid=…): search by the name we know,
-  // and only accept the exact CID, or (without one) a result right next to the known spot
-  if (!cand && !parsed.placeId && !parsed.query && hint.name) {
-    const c = await searchMatching(env, hint.name, near, parsed.cid);
-    const ok = parsed.cid ? c?.cid === parsed.cid : !!c && !!near && distanceM(near, c) < 300;
-    if (c && ok) cand = c;
+  try {
+    if (parsed.placeId) {
+      const d = await googleDetails(env, parsed.placeId);
+      if (d) cand = fromGPlace(d);
+    }
+    if (!cand && parsed.query) {
+      cand = await searchMatching(env, parsed.query, near, parsed.cid);
+      // "店名 住所" can be too specific: retry with the name alone
+      if (!cand && parsed.name && parsed.name !== parsed.query) cand = await searchMatching(env, parsed.name, near, parsed.cid);
+    }
+    // A link without a name or place id (maps.google.com/?cid=…): search by the name we know,
+    // and only accept the exact CID, or (without one) a result right next to the known spot
+    if (!cand && !parsed.placeId && !parsed.query && hint.name) {
+      const c = await searchMatching(env, hint.name, near, parsed.cid);
+      const ok = parsed.cid ? c?.cid === parsed.cid : !!c && !!near && distanceM(near, c) < 300;
+      if (c && ok) cand = c;
+    }
+  } catch (e) {
+    // Out of Google budget: keep what the link itself says (the caller adds the warning)
+    if (e instanceof GoogleBudgetError) info.name ??= parsed.name;
+    throw e;
   }
   if (!cand) {
     console.warn("google not found", JSON.stringify({ raw: raw.slice(0, 200), expanded: expanded.slice(0, 300), parsed }));
@@ -824,6 +883,9 @@ async function resolveTabelog(env: Env, raw: string, info: LinkInfo) {
   }
 }
 
+/** Shown when a lookup had to skip Google; the cron resolves the link later (backfillGooglePlaceIds). */
+export const GOOGLE_SKIPPED = "Google 查询暂时不可用（今天的额度用完或被限流），这次没拿到 Google 评分，之后会自动补上";
+
 /** Resolve any combination of links into one merged LinkInfo. Google wins for location. */
 export async function resolveLinks(
   env: Env,
@@ -840,7 +902,13 @@ export async function resolveLinks(
       await resolveGoogle(env, google, info, placeId, opts.hint);
     } catch (e) {
       console.warn(e);
-      info.warnings.push("Google 链接解析失败");
+      info.warnings.push(e instanceof GoogleBudgetError ? GOOGLE_SKIPPED : "Google 链接解析失败");
+      // Out of budget but the place id is known (search pick / earlier preview): keep it, so
+      // duplicates are still caught; the cron fetches the rating (no google_rated_at yet)
+      if (e instanceof GoogleBudgetError && placeId && !info.google_place_id) {
+        info.google_place_id = placeId;
+        info.google_url = googlePlaceUrl(info.name ?? opts.hint?.name, placeId);
+      }
     }
   }
   if (tabelog) {
@@ -894,6 +962,8 @@ export async function reresolveGoogle(
   try {
     await resolveGoogle(env, place.google_url, info, undefined, { name: place.name, lat: place.lat, lng: place.lng });
   } catch (e) {
+    // Out of budget is not "not found": the caller must not mark the place as checked
+    if (e instanceof GoogleBudgetError) throw e;
     console.warn("google re-resolve", e);
   }
   const here = place.lat !== undefined && place.lng !== undefined ? { lat: place.lat, lng: place.lng } : undefined;
@@ -906,7 +976,11 @@ export async function reresolveGoogle(
   };
 }
 
-/** Re-fetch public ratings for an existing place. */
+/**
+ * Re-fetch public ratings for an existing place. `google` / `tabelog` pick the sides (both by
+ * default: the cron refreshes them on separate schedules). googleSkipped: Google was not asked
+ * because of the daily budget; googleTried: it was (whatever the answer).
+ */
 export async function freshRatings(
   env: Env,
   place: {
@@ -917,7 +991,7 @@ export async function freshRatings(
     lat?: number;
     lng?: number;
   },
-  opts: { cron?: boolean } = {},
+  opts: { cron?: boolean; google?: boolean; tabelog?: boolean } = {},
 ) {
   const out: {
     google_place_id?: string;
@@ -928,20 +1002,32 @@ export async function freshRatings(
     tabelog_count?: number | null;
     tabelog_image?: string;
   } = {};
-  if (!place.google_place_id && place.google_url) {
-    // Only on a manual refresh: the cron leaves these to backfillGooglePlaceIds (once a week each)
-    if (!opts.cron) Object.assign(out, await reresolveGoogle(env, place));
-  } else if (place.google_place_id) {
-    const d = await googleDetails(env, place.google_place_id, ["rating", "userRatingCount"]).catch((e) => {
-      console.warn("google refresh", e);
-      return null;
-    });
-    if (d) {
-      out.google_rating = d.rating ?? null;
-      out.google_count = d.userRatingCount ?? null;
+  let googleSkipped = false;
+  let googleTried = false;
+  if (opts.google !== false) {
+    try {
+      if (!place.google_place_id && place.google_url) {
+        // Only on a manual refresh: the cron leaves these to backfillGooglePlaceIds (once a week each)
+        if (!opts.cron) {
+          Object.assign(out, await reresolveGoogle(env, place));
+          googleTried = true;
+        }
+      } else if (place.google_place_id) {
+        googleTried = true;
+        const d = await googleDetails(env, place.google_place_id, ["rating", "userRatingCount"]);
+        if (d) {
+          out.google_rating = d.rating ?? null;
+          out.google_count = d.userRatingCount ?? null;
+        }
+      }
+    } catch (e) {
+      if (e instanceof GoogleBudgetError) {
+        googleSkipped = true;
+        googleTried = false;
+      } else console.warn("google refresh", e);
     }
   }
-  if (place.tabelog_url) {
+  if (place.tabelog_url && opts.tabelog !== false) {
     const t = await fetchTabelog(env, place.tabelog_url, opts).catch((e) => {
       console.warn("tabelog refresh", e);
       return null;
@@ -954,5 +1040,5 @@ export async function freshRatings(
     // Also fills in photos for places added before photos were collected
     if (t?.image) out.tabelog_image = t.image;
   }
-  return out;
+  return { ratings: out, googleSkipped, googleTried };
 }
