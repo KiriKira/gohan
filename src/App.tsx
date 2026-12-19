@@ -408,8 +408,6 @@ export function App() {
             onScope={(s) => setFilters({ scope: s, verdict: null })}
             wantOnly={filters.want}
             meId={meId}
-            sort={sort}
-            onSort={setSort}
             inView={inView}
             onInView={toggleInView}
           />
@@ -440,6 +438,8 @@ export function App() {
 
       <TopBar
         places={places ?? []}
+        sort={sort}
+        onSort={setSort}
         filters={filters}
         setFilters={setFilters}
         onRoll={roll}

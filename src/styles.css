@@ -2389,11 +2389,26 @@ textarea.body {
   max-width: calc(100vw - 40px);
   padding: 6px;
   border-radius: 18px;
-  transform-origin: top right;
+  transform-origin: top left;
   animation: ls-in 0.18s var(--ease);
 }
 .ls-menu.ls-up {
-  transform-origin: bottom right;
+  transform-origin: bottom left;
+}
+.list-count {
+  padding-left: 6px;
+}
+/* 排序 inside the 评价 menu */
+.drill-sort {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.drill-sort .sort-seg {
+  flex: 1;
 }
 @keyframes ls-in {
   from {
