@@ -99,7 +99,7 @@ npx wrangler login
    - 在 Google Cloud 启用 **Places API (New)**，建一个只允许 Places API 的 key。
    - `npx wrangler secret put GOOGLE_MAPS_API_KEY`
    - 可选：`npx wrangler secret put GOOGLE_MAPS_API_KEY_FALLBACK` 放第二个 key。第一个 key 被限流或额度用完（429/403）时自动换用第二个；被拒的 key 暂停 10 分钟，Google 说是每日额度用完（或 key 被拒，403）时停到太平洋时间当天结束。
-   - 每日预算：`GOOGLE_DAILY_BUDGET`（每个 key 每个太平洋日，默认 90，低于 Demo Key 的 100）。两个 key 在同一个 Google Cloud 项目里时设成一半。Cron 最多用当天总额的 30 %，MCP / API 令牌合计 50 %，剩下的留给网页。管理员在 设置 › Google 查询额度 里能看到当天和最近 7 天按入口（网页 / MCP / API / Cron）、接口和 SKU（`details.enterprise`、`searchText.pro` …）、key 分开的调用数；每次调用在 Workers 日志里还有一行 `places call`。
+   - 每日预算：`GOOGLE_DAILY_BUDGET`（每个 key 每个太平洋日，默认 90，低于 Demo Key 的 100）。两个 key 在同一个 Google Cloud 项目里时设成一半。网页、MCP、API 令牌共用当天总额（先用主 key，用完换备用 key），只有 Cron 最多用 30 %；非管理员的令牌每人每天最多 60 次真实的 Google 调用（`TOKEN_DAILY_QUOTA` 第 4 个数），管理员不设个人上限。管理员在 设置 › Google 查询额度 里能看到当天和最近 7 天按入口（网页 / MCP / API / Cron）、接口和 SKU（`details.enterprise`、`searchText.pro` …）、key 分开的调用数；每次调用在 Workers 日志里还有一行 `places call`。
    - 没有 key 也能用：仍会从链接里解析店名和坐标，只是没有 Google 评分和搜索。
 
 4. **上线**
@@ -139,8 +139,8 @@ npx wrangler login
 | `ADMIN_TELEGRAM_IDS` | 站长（始终是管理员，可以用 MCP 设置其他管理员），逗号分隔 |
 | `VIEW_MODE` | `members`（仅成员可看）或 `public`，网页里改过后以网页为准 |
 | `DEV_LOGIN` | 仅本地开发用，线上保持空 |
-| `TOKEN_DAILY_QUOTA` | 每人每天令牌额度 `调用,写入,照片,外部查询`，留空 = `1000,300,200,100`；管理员是 3 倍 |
-| `TOKEN_GLOBAL_QUOTA` | 全站每天令牌额度 `调用,外部查询`，留空 = `20000,300` |
+| `TOKEN_DAILY_QUOTA` | 每人每天令牌额度 `调用,写入,照片,Google`，留空 = `1000,300,200,60`；前三项管理员是 3 倍；Google 是非管理员每个太平洋日的真实 Google 调用次数，管理员不限 |
+| `TOKEN_GLOBAL_QUOTA` | 全站每天令牌调用次数，留空 = `20000` |
 
 Secrets（`npx wrangler secret put <名字>`）：`TELEGRAM_CLIENT_SECRET`、`TELEGRAM_BOT_TOKEN`、`GOOGLE_MAPS_API_KEY`、`GOOGLE_MAPS_API_KEY_FALLBACK`（都可选）。
 
@@ -190,11 +190,11 @@ claude mcp add --transport http gohan https://<你的域名>/mcp --header "Autho
 | D1 每天 500 万行读 / 10 万行写 | 店铺列表按数据版本缓存在 Worker 内存里，重复搜索只读 1 行；每次计量只写 1 行；令牌的“上次使用时间”最多 10 分钟写一次；每人每天最多 300 次写入 |
 | R2 每月 100 万次写、10 GB 存储 | 每人每天最多 200 张照片；3 天没用上的上传自动清理；建议 agent 先把图缩到 2000 px 左右并转成 AVIF |
 | Browser Run 每天 10 分钟浏览器时间、每 10 秒 1 次 | 食べログ 拒绝 Workers 直接抓取（403），所以用 Browser Run 打开页面（关掉 JS 和图片，约 2 秒/页）。用量记在 D1，每天到 8 分钟就停；Cron 刷新只用前 4 分钟，给手动加店留余量。调用之间自动间隔 10 秒、撞到 429 重试一次；食べログ 页面、搜索结果和短链接展开结果都放进 Cache API（预览和真正添加只抓一次） |
-| Google Places API 的额度和计费 | 全站每日预算（见上面的 `GOOGLE_DAILY_BUDGET`），用完后不再调用 Google，提示第二天再来；令牌的 lookups 按实际 Google 调用次数计（每人每天 100 次、全站 300 次）；网页上的查询每人每分钟最多 15 次。Google 评分每 30 天刷新一次（Cron 每小时最多 1 家），食べログ 仍然 6 天；搜索框只列候选、不取评分（Pro SKU 而不是 Enterprise），评分在真正添加时查一次；Places 结果在 Cache API 里留 1 小时，预览和添加只查一次 |
+| Google Places API 的额度和计费 | 全站每日预算（见上面的 `GOOGLE_DAILY_BUDGET`），用完后不再调用 Google，提示第二天再来；令牌的 Google 查询只按真正调了 Google 的次数计（命中缓存、被拦下的不算；非管理员每人每天 60 次，管理员不限）；网页上的查询每人每分钟最多 15 次。Google 评分每 30 天刷新一次（Cron 每小时最多 1 家），食べログ 仍然 6 天；搜索框只列候选、不取评分（Pro SKU 而不是 Enterprise），评分在真正添加时查一次；Places 结果在 Cache API 里留 1 小时，预览和添加只查一次 |
 
 另有每分钟的突发限制（Cloudflare Rate Limiting 绑定，按机房计数，所以只是近似值）：每人每分钟 60 次请求、15 次写入，带 `Authorization` 头的请求每个 IP 每分钟 60 次（有人拿瞎编的令牌狂刷时，超出部分在查库之前就被挡掉）。如果部署时 Cloudflare 提示不支持 `ratelimits`，删掉 `wrangler.jsonc` 里这一段即可，每日额度照常生效。
 
-超限时返回 429 和中文提示，额度在 UTC 0 点（日本时间 09:00）重置。用量可以在「设置 → MCP 接入」或 `whoami` 里看到；额度可以用上面的 `TOKEN_DAILY_QUOTA` / `TOKEN_GLOBAL_QUOTA` 调整。
+超限时返回 429 和中文提示。调用 / 写入 / 照片在 UTC 0 点（日本时间 09:00）重置，Google 查询和 Google 一样按太平洋时间（日本时间约 17:00）重置。用量可以在「设置 → MCP 接入」或 `whoami` 里看到；额度可以用上面的 `TOKEN_DAILY_QUOTA` / `TOKEN_GLOBAL_QUOTA` 调整。
 
 REST API 也接受同样的 `Authorization: Bearer` 令牌，方便写脚本。
 

@@ -136,8 +136,10 @@ export interface Candidate {
 export interface Usage {
   day: string;
   resets_at: string;
-  used: { calls: number; writes: number; photos: number; lookups: number };
-  limit: { calls: number; writes: number; photos: number; lookups: number };
+  used: { calls: number; writes: number; photos: number };
+  limit: { calls: number; writes: number; photos: number };
+  /** Real Google calls today (Pacific day); limit null = no personal limit (admins); left = what can still be used */
+  google: { day: string; used: number; limit: number | null; left: number } | null;
 }
 
 /** Admin: Google Places API calls per Pacific-time day (see worker/google.ts) */
@@ -146,7 +148,7 @@ export interface GoogleUsage {
   keys: number;
   budget_per_key: number;
   capacity: number;
-  shares: { cron: number; agents: number };
+  shares: { cron: number };
   today: { total: number; by_key: number[]; by_src: Partial<Record<"web" | "mcp" | "api" | "cron", number>>; paused: ("day" | "short" | null)[] };
   rows: { day: string; src: string; op: string; key_idx: number; calls: number; errors: number }[];
 }

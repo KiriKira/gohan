@@ -69,15 +69,9 @@ const EXACT: Record<string, [string, string]> = {
     "Today's Google lookups are used up; they reset around 17:00 Japan time",
   ],
   "Google 查询暂时被限流了，过几分钟再试": ["Google の検索が一時的に制限されています。数分後にもう一度お試しください", "Google lookups are rate-limited right now, try again in a few minutes"],
-  "今天留给 MCP / API 的 Google 查询额度用完了（网页上还能用），北京时间约 16:00 / 日本时间约 17:00 重置": [
-    "今日の MCP / API 向けの Google 検索枠を使い切りました（Web からはまだ使えます）。日本時間 17:00 ごろにリセットされます",
-    "Today's Google lookups for MCP / API are used up (the website still works); they reset around 17:00 Japan time",
-  ],
+
   "全站今天的 API 额度用完了，明天再来": ["今日のサイト全体の API 枠を使い切りました。また明日どうぞ", "The site's API quota for today is used up, try again tomorrow"],
-  "全站今天的外部评分查询额度用完了，明天再来（网页上手动加店不受影响）": [
-    "今日のサイト全体の評価取得枠を使い切りました。また明日どうぞ（Web からのお店の追加には影響しません）",
-    "The site's rating lookups for today are used up, try again tomorrow (adding places on the website still works)",
-  ],
+
 
   // links
   "未配置 GOOGLE_MAPS_API_KEY，无法获取 Google 评分": ["GOOGLE_MAPS_API_KEY が未設定のため Google の評価を取得できません", "No GOOGLE_MAPS_API_KEY configured, so no Google rating"],
@@ -158,6 +152,13 @@ const PATTERNS: [RegExp, (m: RegExpMatchArray) => [string, string]][] = [
       const [ja, en] = LIMIT_LABEL[m[1]] ?? [m[1], m[1]];
       return [`今日の${ja}の上限（${m[2]} 回）に達しました。日本時間 9:00 にリセットされます`, `Today's ${en} quota (${m[2]}) is used up; it resets at 09:00 JST`];
     },
+  ],
+  [
+    /^你今天的 Google 查询次数用完了（(\d+) 次）/,
+    (m) => [
+      `今日の Google 検索の上限（${m[1]} 回）に達しました。日本時間 17:00 ごろにリセットされます`,
+      `Your Google lookups for today (${m[1]}) are used up; they reset around 17:00 Japan time`,
+    ],
   ],
   [/^食べログ 上有 (\d+) 家同名店，选一个关联吧$/, (m) => [`食べログに同じ名前のお店が ${m[1]} 件あります。リンクするお店を選んでください`, `Tabelog has ${m[1]} places with this name: pick the right one`]],
   [/^图片下载失败：(.*)$/, (m) => [`画像のダウンロードに失敗しました：${m[1]}`, `Image download failed: ${m[1]}`]],
