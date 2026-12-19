@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, loginUrl, type Access, type PlaceDetail, type PlaceSummary, type User } from "./api";
+import { api, loginUrl, type Access, type PlaceDetail, type PlaceSummary, type User, type VirtualAccount } from "./api";
 import { MapView, type MapApi, type ViewBounds } from "./MapView";
 import { navigate, parsePath, usePath } from "./router";
 import { VERDICT_META, NO_VERDICT } from "./verdict";
-import { applyFilters, inBounds, pickRandom, sortPlaces, type Filters, type SortMode } from "./filtering";
+import { FRIENDS, applyFilters, inBounds, pickRandom, projectScope, sortPlaces, type Filters, type SortMode } from "./filtering";
 import { TopBar } from "./components/TopBar";
 import { PlaceList } from "./components/PlaceList";
 import { PlacePanel } from "./components/PlacePanel";
@@ -84,9 +84,11 @@ export function App() {
   const [pendingCount, setPendingCount] = useState(0);
   const [canView, setCanView] = useState<boolean | null>(null);
   const [features, setFeatures] = useState({ google: false, devLogin: false, openMode: true });
-  const [places, setPlaces] = useState<PlaceSummary[] | null>(null);
+  const [allPlaces, setPlaces] = useState<PlaceSummary[] | null>(null);
+  const [accounts, setAccounts] = useState<VirtualAccount[]>([]);
   const [version, setVersion] = useState(0);
-  const [filters, setFiltersState] = useState<Filters>({ query: "", verdict: null, area: null, genre: null, want: false });
+  // Opens on the friends' own list (小众点评); 网络来源 are one switch away
+  const [filters, setFiltersState] = useState<Filters>({ scope: FRIENDS, query: "", verdict: null, area: null, genre: null, want: false });
   const [slot, setSlot] = useState<{ name: string; emoji: string; color: string; step: number; done: boolean } | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [picking, setPicking] = useState<((c: { lat: number; lng: number } | null) => void) | null>(null);
@@ -102,7 +104,14 @@ export function App() {
     (toast as any)._t = setTimeout(() => setToastMsg(null), 2600);
   }, []);
 
-  const loadPlaces = useCallback(() => api.places().then((r) => setPlaces(r.places)), []);
+  const loadPlaces = useCallback(
+    () =>
+      api.places().then((r) => {
+        setPlaces(r.places);
+        setAccounts(r.accounts ?? []);
+      }),
+    [],
+  );
   const changed = useCallback(() => {
     loadPlaces();
     setVersion((v) => v + 1);
@@ -158,6 +167,10 @@ export function App() {
   }, []);
 
   const meId = me?.id ?? null;
+  // An account that was deleted meanwhile falls back to the friends' list
+  const scope = filters.scope === FRIENDS || filters.scope === "all" || accounts.some((a) => String(a.id) === filters.scope) ? filters.scope : FRIENDS;
+  /** The current list (小众点评 / a virtual account's / all), with verdicts as that list sees them */
+  const places = useMemo(() => (allPlaces ? projectScope(allPlaces, scope) : null), [allPlaces, scope]);
   const filtered = useMemo(() => (places ? applyFilters(places, filters, meId) : []), [places, filters, meId]);
 
   // Home list: 安利榜 (best rated first, the default) or 最新; optionally only what the map shows
@@ -191,7 +204,7 @@ export function App() {
   }, []);
 
   // Picking an area / genre glides the map to what's left, then the pins filter in place
-  const areaKey = JSON.stringify([filters.area, filters.genre, filters.want]);
+  const areaKey = JSON.stringify([filters.area, filters.genre, filters.want, scope]);
   const lastAreaKey = useRef(areaKey);
   useEffect(() => {
     if (lastAreaKey.current === areaKey) return;
@@ -234,7 +247,7 @@ export function App() {
     if (!places || fitted.current || !mapApi.current) return;
     fitted.current = true;
     if (route.id) {
-      const p = places.find((x) => x.id === route.id);
+      const p = allPlaces?.find((x) => x.id === route.id);
       if (p) mapApi.current.flyTo(p.lng, p.lat, 15.5);
     } else if (!localStorage.getItem("gohan:view")) mapApi.current.fit(places);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -265,8 +278,8 @@ export function App() {
   );
 
   useEffect(() => {
-    if (route.view !== "place" || !route.id || !places) return;
-    const p = places.find((x) => x.id === route.id);
+    if (route.view !== "place" || !route.id || !allPlaces) return;
+    const p = allPlaces.find((x) => x.id === route.id);
     if (p) mapApi.current?.flyTo(p.lng, p.lat);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [route.id]);
@@ -331,6 +344,7 @@ export function App() {
           me={me}
           canPost={canPost}
           admin={!!access?.admin}
+          accounts={accounts}
           version={version}
           onChanged={changed}
           toast={toast}
@@ -348,7 +362,8 @@ export function App() {
           key={route.reviewId ?? "new"}
           placeId={route.id!}
           reviewId={route.reviewId ?? undefined}
-          placeName={placeName[route.id!] ?? places?.find((p) => p.id === route.id)?.name}
+          placeName={placeName[route.id!] ?? allPlaces?.find((p) => p.id === route.id)?.name}
+          accounts={access?.admin ? accounts : []}
           onPosted={changed}
           toast={toast}
         />
@@ -364,6 +379,8 @@ export function App() {
           googleEnabled={features.google}
           mapCenter={() => mapApi.current?.center() ?? { lat: 35.68, lng: 139.76 }}
           pickLocation={pickLocation}
+          accounts={access?.admin ? accounts : []}
+          defaultAccount={access?.admin && accounts.some((a) => String(a.id) === scope) ? Number(scope) : null}
           onCreated={changed}
           toast={toast}
         />
@@ -385,10 +402,12 @@ export function App() {
             places={listed}
             total={places.length}
             filtered={!!(filters.query || filters.verdict || filters.area || filters.genre || filters.want) || inView}
+            allPlaces={allPlaces ?? []}
+            accounts={accounts}
+            scope={scope}
+            onScope={(s) => setFilters({ scope: s, verdict: null })}
             wantOnly={filters.want}
             meId={meId}
-            sort={sort}
-            onSort={setSort}
             inView={inView}
             onInView={toggleInView}
           />
@@ -419,6 +438,8 @@ export function App() {
 
       <TopBar
         places={places ?? []}
+        sort={sort}
+        onSort={setSort}
         filters={filters}
         setFilters={setFilters}
         onRoll={roll}

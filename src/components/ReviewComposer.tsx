@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { api, compressImage, type Review } from "../api";
+import { api, compressImage, type Review, type VirtualAccount } from "../api";
+import { Avatar } from "./Ratings";
 import { navigate } from "../router";
 import { VERDICT_META, VERDICTS, type Verdict } from "../verdict";
 import { t } from "../i18n";
@@ -18,12 +19,15 @@ export function ReviewComposer({
   placeId,
   reviewId,
   placeName,
+  accounts,
   onPosted,
   toast,
 }: {
   placeId: string;
   reviewId?: string;
   placeName?: string;
+  /** Admins: the virtual accounts they can post as (empty for everyone else) */
+  accounts: VirtualAccount[];
   onPosted(): void;
   toast(m: string): void;
 }) {
@@ -34,6 +38,10 @@ export function ReviewComposer({
   const [drag, setDrag] = useState(false);
   const [original, setOriginal] = useState<Review | null>(null);
   const [name, setName] = useState(placeName);
+  // Posting as a virtual account (admins): picked here, or preselected with ?as=<account id>
+  // (kept as the raw id: the account list may arrive after this page opens)
+  const [asId, setAsId] = useState<number | null>(() => Number(new URLSearchParams(location.search).get("as")) || null);
+  const account = accounts.find((a) => a.id === (original ? original.user.id : asId)) ?? null;
   const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -95,7 +103,7 @@ export function ReviewComposer({
         await api.updateReview(reviewId!, { verdict, body, photo_ids: photoIds });
         toast(t("已保存"));
       } else {
-        await api.review(placeId, { verdict, body, photo_ids: photoIds });
+        await api.review(placeId, { verdict, body, photo_ids: photoIds, ...(account ? { as: account.id } : {}) });
         toast(verdict ? t("点评已发布") : t("已发布，评价可以之后再补"));
       }
       onPosted();
@@ -127,10 +135,28 @@ export function ReviewComposer({
           ←
         </button>
         <div className="grow composer-title">
-          <div className="muted small">{editing ? t("编辑点评") : t("点评")}</div>
+          <div className="muted small">
+            {editing ? t("编辑点评") : t("点评")}
+            {account && ` · ${account.name}`}
+          </div>
           <div className="name">{name ?? placeName ?? "…"}</div>
         </div>
       </div>
+
+      {/* Admins: write as yourself, or as a virtual account (its notes stay out of the friends' list) */}
+      {!editing && accounts.length > 0 && (
+        <div className="as-account" role="radiogroup" aria-label={t("以谁的身份")}>
+          <span className="muted small">{t("身份")}</span>
+          <button role="radio" aria-checked={!account} className={`chip ${!account ? "on" : ""}`} onClick={() => setAsId(null)}>
+            {t("我自己")}
+          </button>
+          {accounts.map((a) => (
+            <button key={a.id} role="radio" aria-checked={account?.id === a.id} className={`chip ${account?.id === a.id ? "on" : ""}`} onClick={() => setAsId(a.id)}>
+              <Avatar user={a} size={20} /> {a.name}
+            </button>
+          ))}
+        </div>
+      )}
 
       <h3 className="q">
         {t("这家店——")}<span className="muted small q-hint">{verdict ? t("再点一次可以取消") : t("还没想好可以先不选")}</span>
@@ -157,7 +183,7 @@ export function ReviewComposer({
 
       <textarea
         className="body"
-        placeholder={t("点了什么？味道怎么样？排了多久？（可选）")}
+        placeholder={account ? t("出自哪期视频 / 文章？对方怎么评价？（可选）") : t("点了什么？味道怎么样？排了多久？（可选）")}
         value={body}
         onChange={(e) => setBody(e.target.value)}
         rows={5}

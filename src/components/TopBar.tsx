@@ -12,12 +12,16 @@ import {
   type Filters,
   type GenreSel,
   type Node as DrillNode,
+  type SortMode,
 } from "../filtering";
 import { VERDICT_META, VERDICTS, NO_VERDICT, WANT, type Verdict } from "../verdict";
 import { areaName, t } from "../i18n";
 
 interface Props {
   places: PlaceSummary[];
+  /** List order: 安利 (best rated) or 最新; picked in the 评价 menu */
+  sort: SortMode;
+  onSort(s: SortMode): void;
   filters: Filters;
   setFilters(f: Partial<Filters>): void;
   onRoll(): void;
@@ -34,7 +38,7 @@ type Suggestion =
   | { kind: "genre"; sel: GenreSel; label: string; sub: string; emoji: string }
   | { kind: "place"; place: PlaceSummary };
 
-export function TopBar({ places, filters, setFilters, onRoll, rolling, onOpenPlace, onHome, locked, meId }: Props) {
+export function TopBar({ places, sort, onSort, filters, setFilters, onRoll, rolling, onOpenPlace, onHome, locked, meId }: Props) {
   const [focused, setFocused] = useState(false);
   const [open, setOpen] = useState<"area" | "genre" | "verdict" | null>(null);
   const [active, setActive] = useState(0);
@@ -234,7 +238,7 @@ export function TopBar({ places, filters, setFilters, onRoll, rolling, onOpenPla
           />
           <FilterChip
             icon={filters.verdict ? VERDICT_META[filters.verdict].emoji : "⭐"}
-            placeholder={t("评价")}
+            placeholder={sort === "recent" ? `${t("评价")} · ${t("最新")}` : t("评价")}
             value={filters.verdict ? VERDICT_META[filters.verdict].label : null}
             open={open === "verdict"}
             onClick={() => setOpen(open === "verdict" ? null : "verdict")}
@@ -276,6 +280,20 @@ export function TopBar({ places, filters, setFilters, onRoll, rolling, onOpenPla
             count: places.filter((p) => p.verdict === v).length,
           }))}
           selected={filters.verdict ?? undefined}
+          footer={
+            <div className="drill-sort">
+              <span className="muted small">{t("排序")}</span>
+              <div className={`sort-seg ${sort}`} role="tablist" aria-label={t("排序")}>
+                <i className="sort-thumb" aria-hidden />
+                <button role="tab" aria-selected={sort === "top"} onClick={() => onSort("top")}>
+                  {t("🔥 安利")}
+                </button>
+                <button role="tab" aria-selected={sort === "recent"} onClick={() => onSort("recent")}>
+                  {t("🕒 最新")}
+                </button>
+              </div>
+            </div>
+          }
           depthKey="v"
           direction="down"
           leaf
@@ -339,6 +357,7 @@ function Drill({
   direction,
   onPick,
   leaf,
+  footer,
 }: {
   crumbs: Crumb[];
   nodes: DrillNode[];
@@ -347,6 +366,7 @@ function Drill({
   direction: "down" | "up";
   onPick(n: DrillNode): void;
   leaf: boolean;
+  footer?: React.ReactNode;
 }) {
   return (
     <div className="drill glass-strong" role="dialog">
@@ -376,6 +396,7 @@ function Drill({
           </button>
         ))}
       </div>
+      {footer}
     </div>
   );
 }

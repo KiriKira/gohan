@@ -27,6 +27,13 @@ export function requestLang(req: Request): Lang {
 
 /** Exact messages: [日本語, English] */
 const EXACT: Record<string, [string, string]> = {
+  // virtual accounts
+  "虚拟账号不存在": ["仮想アカウントが見つかりません", "Virtual account not found"],
+  "请填写名字": ["名前を入力してください", "Please give it a name"],
+  "链接必须以 http(s):// 开头": ["リンクは http(s):// で始めてください", "The link must start with http(s)://"],
+  "这个虚拟账号还收录着店或留着点评，先移除它们才能删除": ["この仮想アカウントにはまだお店や記録があります。先に外してください", "This virtual account still lists places or has notes: remove them first"],
+  "只有管理员可以用虚拟账号发布": ["仮想アカウントとして投稿できるのは管理者だけです", "Only admins can post as a virtual account"],
+  "格式不对": ["形式が正しくありません", "Invalid format"],
   // auth & access
   登录失败: ["ログインに失敗しました", "Login failed"],
   回到首页: ["トップに戻る", "Back to the home page"],

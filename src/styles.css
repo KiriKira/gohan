@@ -375,7 +375,7 @@ h3 {
 .list-head {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 8px;
   padding: 0 4px 10px;
 }
@@ -2275,4 +2275,239 @@ textarea.body {
 }
 .wanters-faces .avatar + .avatar {
   margin-left: -7px;
+}
+
+/* ---------- virtual accounts' lists ---------- */
+.listed-by {
+  margin: 12px 12px 0;
+  padding: 16px 16px 10px;
+  border-radius: var(--radius);
+  background: rgba(255, 255, 255, 0.6);
+  border: 1px dashed var(--line-2);
+}
+.account-block + .account-block {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.account-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.account-head a {
+  color: inherit;
+}
+.review.compact {
+  padding: 10px 0 8px 44px;
+}
+.account-add {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+}
+.account-add .chip,
+.as-account .chip {
+  height: 30px;
+  background: #fff;
+  border: 1px solid var(--line-2);
+}
+.as-account {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0 16px 14px;
+}
+.as-account .chip.on {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: #fff;
+}
+.drill-note {
+  margin: 10px 4px 2px;
+  line-height: 1.5;
+}
+
+/* List switcher, folded into the place count: 🍚 小众点评 · 241 家 ⌄ */
+.list-switch {
+  position: relative;
+}
+.ls-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px 0 9px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--ink);
+  background: rgba(29, 26, 22, 0.06);
+  transition: background 0.2s var(--ease), box-shadow 0.2s var(--ease);
+}
+.ls-btn:hover,
+.ls-btn.open {
+  background: rgba(29, 26, 22, 0.1);
+}
+/* Off the default list: say so, quietly */
+.ls-btn.other {
+  background: #fff;
+  box-shadow: inset 0 0 0 1.5px var(--ink);
+}
+.ls-btn .avatar {
+  flex: none;
+}
+.ls-name {
+  max-width: 9em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ls-count {
+  color: var(--muted);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.ls-count::before {
+  content: "·";
+  margin-right: 6px;
+  opacity: 0.6;
+}
+.ls-caret {
+  color: var(--muted);
+  transition: transform 0.2s var(--ease);
+}
+.ls-btn.open .ls-caret {
+  transform: rotate(180deg);
+}
+.ls-menu {
+  position: fixed;
+  z-index: 60;
+  /* opaque: it floats over the map pins and buttons */
+  background: #fffdf9;
+  display: flex;
+  flex-direction: column;
+  width: 280px;
+  max-width: calc(100vw - 40px);
+  padding: 6px;
+  border-radius: 18px;
+  transform-origin: top right;
+  animation: ls-in 0.18s var(--ease);
+}
+.ls-menu.ls-up {
+  transform-origin: bottom right;
+}
+.list-count {
+  padding-right: 6px;
+}
+/* 排序 inside the 评价 menu */
+.drill-sort {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.drill-sort .sort-seg {
+  flex: 1;
+}
+@keyframes ls-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.97);
+  }
+}
+.ls-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px 8px 8px;
+  border-radius: 12px;
+  text-align: left;
+  animation: ls-item-in 0.22s var(--ease) both;
+  animation-delay: calc(var(--i) * 25ms);
+}
+@keyframes ls-item-in {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+}
+.ls-item.sep {
+  position: relative;
+  margin-top: 7px;
+}
+.ls-item.sep::before {
+  content: "";
+  position: absolute;
+  top: -4px;
+  left: 10px;
+  right: 10px;
+  border-top: 1px solid var(--line);
+}
+.ls-item:hover {
+  background: rgba(29, 26, 22, 0.05);
+}
+.ls-item.on {
+  background: rgba(29, 26, 22, 0.07);
+}
+.ls-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+}
+.ls-glyph {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: rgba(29, 26, 22, 0.06);
+  font-size: 16px;
+}
+.ls-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.ls-title {
+  font-size: 14px;
+  font-weight: 650;
+}
+.ls-sub {
+  font-size: 12px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ls-n {
+  font-size: 12.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.ls-check {
+  width: 14px;
+  font-size: 13px;
+  font-weight: 700;
+  text-align: center;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ls-menu,
+  .ls-item {
+    animation: none;
+  }
+}
+.as-account .chip .avatar,
+.account-add .chip .avatar {
+  margin-left: -4px;
 }

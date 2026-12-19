@@ -4,11 +4,12 @@ import { decide, loadAccessRow } from "./access";
 import { checkGroup, esc, groupId, tg, webhookSecret } from "./telegram";
 import { previewCommand, siteOrigin } from "./feed";
 
+/** Site admins (the owner in ADMIN_TELEGRAM_IDS, and whoever they made admin) */
 async function isReviewer(env: Env, userId: number) {
   const admins = (env.ADMIN_TELEGRAM_IDS ?? "").split(/[,\s]+/).filter(Boolean);
   if (admins.includes(String(userId))) return true;
-  if (!groupId(env)) return false;
-  return (await checkGroup(env, userId))?.admin ?? false;
+  const row = await env.DB.prepare("SELECT is_admin FROM users WHERE id = ?1").bind(userId).first<{ is_admin: number }>();
+  return row?.is_admin === 1;
 }
 
 /** Telegram → us: approve/reject buttons, and helpers to discover the group's chat id. */
@@ -25,7 +26,7 @@ export async function telegramWebhook(c: Context<AppEnv>) {
       const answer = (text: string, show_alert = false) =>
         tg(c.env, "answerCallbackQuery", { callback_query_id: cq.id, text, show_alert }).catch(() => {});
       if (!(await isReviewer(c.env, cq.from.id))) {
-        await answer("只有群管理员可以审批", true);
+        await answer("只有管理员可以审批", true);
         return c.json({ ok: true });
       }
       const target = await loadAccessRow(c.env, Number(id));

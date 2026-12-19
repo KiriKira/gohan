@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Pic } from "./Pic";
 import { useWheelX } from "./useWheelX";
-import { api, loginUrl, timeAgo, type Photo, type PlaceDetail, type User } from "../api";
+import { api, loginUrl, timeAgo, type Photo, type PlaceDetail, type Review, type User, type VirtualAccount } from "../api";
 import { navigate } from "../router";
 import { Avatar, ExternalRatings, VerdictBar, VerdictPill } from "./Ratings";
 import { Lightbox } from "./Lightbox";
@@ -18,13 +18,15 @@ interface Props {
   canPost: boolean;
   /** Site admin: can edit and delete any place */
   admin: boolean;
+  /** Virtual accounts (all of them; the ones listing this place are in place.from) */
+  accounts: VirtualAccount[];
   version: number;
   onChanged(): void;
   toast(msg: string): void;
   onLoaded(p: PlaceDetail): void;
 }
 
-export function PlacePanel({ id, me, canPost, admin, version, onChanged, toast, onLoaded }: Props) {
+export function PlacePanel({ id, me, canPost, admin, accounts, version, onChanged, toast, onLoaded }: Props) {
   const [place, setPlace] = useState<PlaceDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [lb, setLb] = useState<{ photos: Photo[]; i: number } | null>(null);
@@ -63,7 +65,12 @@ export function PlacePanel({ id, me, canPost, admin, version, onChanged, toast, 
   if (!place || place.id !== id) return <PanelSkeleton />;
 
   const allPhotos = place.reviews.flatMap((r) => r.photos);
-  const mine = me ? place.reviews.find((r) => r.user.id === me.id) : undefined;
+  // Friends' posts and virtual accounts' notes are shown apart: only friends' count as "朋友们怎么说"
+  const friendReviews = place.reviews.filter((r) => r.user.id > 0);
+  const listedBy = accounts.filter((a) => String(a.id) in place.from);
+  const notListedBy = accounts.filter((a) => !(String(a.id) in place.from));
+  const manageAccounts = admin && canPost;
+  const mine = me ? friendReviews.find((r) => r.user.id === me.id) : undefined;
   // The place itself is edited by whoever added it, and by admins
   const canEdit = canPost && !!me && (place.created_by === me.id || admin);
   const othersPosted = place.reviews.some((r) => r.user.id !== me?.id);
@@ -103,6 +110,86 @@ export function PlacePanel({ id, me, canPost, admin, version, onChanged, toast, 
       await navigator.clipboard.writeText(url);
       toast(t("链接已复制"));
     }
+  };
+
+  const list = async (s: VirtualAccount) => {
+    try {
+      setPlace(await api.list(s.id, place.id));
+      onChanged();
+      toast(t("已加到「{name}」", { name: s.name }));
+    } catch (e) {
+      toast((e as Error).message);
+    }
+  };
+  const unlist = async (s: VirtualAccount) => {
+    const n = place.reviews.filter((r) => r.user.id === s.id).length;
+    if (!confirm(n ? t("从「{name}」移除这家店，并删除它在这里的 {n} 条记录？", { name: s.name, n }) : t("从「{name}」移除这家店？", { name: s.name })))
+      return;
+    try {
+      const res = await api.unlist(s.id, place.id);
+      onChanged();
+      if (res.deleted) {
+        toast(t("已删除"));
+        navigate("/", true);
+      } else {
+        setPlace(await api.place(place.id));
+        toast(t("已移除"));
+      }
+    } catch (e) {
+      toast((e as Error).message);
+    }
+  };
+
+  const reviewItem = (r: Review, opts: { canManage: boolean; compact?: boolean }) => {
+    const photos = r.photos;
+    return (
+      <li key={r.id} className={`review ${opts.compact ? "compact" : ""}`}>
+        <div className="review-head">
+          {!opts.compact && <Avatar user={r.user} size={34} />}
+          <div className="grow">
+            {!opts.compact && <div className="review-name">{r.user.name}</div>}
+            <div className="muted small">
+              {timeAgo(r.created_at)}
+              {r.updated_at - r.created_at > 60 && t(" · 已编辑")}
+            </div>
+          </div>
+          <VerdictPill verdict={r.verdict} size="sm" />
+        </div>
+        {r.body && <p className="review-body">{r.body}</p>}
+        {photos.length > 0 && (
+          <div className={`review-photos n${Math.min(photos.length, 4)}`}>
+            {photos.slice(0, 4).map((ph, i) => (
+              <button key={ph.id} onClick={() => setLb({ photos, i })}>
+                <Pic src={ph.url} alt={ph.alt} loading="lazy" />
+                {i === 3 && photos.length > 4 && <span className="more">+{photos.length - 4}</span>}
+              </button>
+            ))}
+          </div>
+        )}
+        {opts.canManage && (
+          <div className="review-actions">
+            <button className="link small" onClick={() => navigate(`/p/${place.id}/review/${r.id}`)}>
+              {r.verdict ? t("编辑") : t("补评价 / 编辑")}
+            </button>
+            <button
+              className="link danger small"
+              onClick={async () => {
+                if (!confirm(t("删除这条点评和它的照片？"))) return;
+                try {
+                  await api.deleteReview(r.id);
+                  setPlace(await api.place(place.id));
+                  onChanged();
+                } catch (e) {
+                  toast((e as Error).message);
+                }
+              }}
+            >
+              {t("删除")}
+            </button>
+          </div>
+        )}
+      </li>
+    );
   };
 
   const directions = place.google_url ?? `https://www.google.com/maps/search/?api=1&query=${place.lat},${place.lng}`;
@@ -255,61 +342,59 @@ export function PlacePanel({ id, me, canPost, admin, version, onChanged, toast, 
           </a>
         )}
 
-        {place.reviews.length === 0 && <p className="muted center pad">{t("还没有人点评，来当第一个吧")}</p>}
-        <ul className="reviews">
-          {place.reviews.map((r) => {
-            const photos = r.photos;
+        {friendReviews.length === 0 && <p className="muted center pad">{t("还没有人点评，来当第一个吧")}</p>}
+        <ul className="reviews">{friendReviews.map((r) => reviewItem(r, { canManage: me?.id === r.user.id && canPost }))}</ul>
+      </section>
+
+      {/* Virtual accounts' lists (e.g. a YouTuber's): their notes, apart from friends' */}
+      {(listedBy.length > 0 || (manageAccounts && notListedBy.length > 0)) && (
+        <section className="listed-by">
+          {listedBy.map((acc) => {
+            const notes = place.reviews.filter((r) => r.user.id === acc.id);
             return (
-              <li key={r.id} className="review">
-                <div className="review-head">
-                  <Avatar user={r.user} size={34} />
+              <div key={acc.id} className="account-block">
+                <div className="account-head">
+                  <Avatar user={acc} size={34} />
                   <div className="grow">
-                    <div className="review-name">{r.user.name}</div>
-                    <div className="muted small">
-                      {timeAgo(r.created_at)}
-                      {r.updated_at - r.created_at > 60 && t(" · 已编辑")}
+                    <div className="review-name">
+                      {acc.link ? (
+                        <a href={acc.link} target="_blank" rel="noreferrer">
+                          {acc.name}
+                        </a>
+                      ) : (
+                        acc.name
+                      )}
                     </div>
+                    {acc.bio && <div className="muted small">{acc.bio}</div>}
                   </div>
-                  <VerdictPill verdict={r.verdict} size="sm" />
+                  {notes.length === 0 && <span className="muted small">{t("已收录")}</span>}
                 </div>
-                {r.body && <p className="review-body">{r.body}</p>}
-                {photos.length > 0 && (
-                  <div className={`review-photos n${Math.min(photos.length, 4)}`}>
-                    {photos.slice(0, 4).map((ph, i) => (
-                      <button key={ph.id} onClick={() => setLb({ photos, i })}>
-                        <Pic src={ph.url} alt={ph.alt} loading="lazy" />
-                        {i === 3 && photos.length > 4 && <span className="more">+{photos.length - 4}</span>}
-                      </button>
-                    ))}
-                  </div>
-                )}
-                {me?.id === r.user.id && canPost && (
+                {notes.length > 0 && <ul className="reviews">{notes.map((r) => reviewItem(r, { canManage: manageAccounts, compact: true }))}</ul>}
+                {manageAccounts && (
                   <div className="review-actions">
-                    <button className="link small" onClick={() => navigate(`/p/${place.id}/review/${r.id}`)}>
-                      {r.verdict ? t("编辑") : t("补评价 / 编辑")}
+                    <button className="link small" onClick={() => navigate(`/p/${place.id}/review?as=${acc.id}`)}>
+                      {t("✍️ 以「{name}」记一笔", { name: acc.name })}
                     </button>
-                    <button
-                      className="link danger small"
-                      onClick={async () => {
-                        if (!confirm(t("删除这条点评和它的照片？"))) return;
-                        try {
-                          await api.deleteReview(r.id);
-                          setPlace(await api.place(place.id));
-                          onChanged();
-                        } catch (e) {
-                          toast((e as Error).message);
-                        }
-                      }}
-                    >
-                      {t("删除")}
+                    <button className="link danger small" onClick={() => unlist(acc)}>
+                      {t("从「{name}」移除", { name: acc.name })}
                     </button>
                   </div>
                 )}
-              </li>
+              </div>
             );
           })}
-        </ul>
-      </section>
+          {manageAccounts && notListedBy.length > 0 && (
+            <div className="account-add">
+              <span className="muted small">{t("也收录到：")}</span>
+              {notListedBy.map((acc) => (
+                <button key={acc.id} className="chip" onClick={() => list(acc)}>
+                  <Avatar user={acc} size={20} /> {acc.name}
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
       {place.creator && (
         <p className="muted small center pad">
           {t("由 {name} 添加于 {time}", { name: place.creator.name, time: timeAgo(place.created_at) })}

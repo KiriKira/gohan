@@ -14,13 +14,56 @@ export interface GenreSel {
   genre?: string;
 }
 
+/** Which list the map shows: "friends" (小众点评, the default), "all", or a virtual account id */
+export type Scope = string;
+export const FRIENDS: Scope = "friends";
+export const ALL: Scope = "all";
+
 export interface Filters {
+  scope: Scope;
   query: string;
   verdict: Verdict | null;
   area: AreaSel | null;
   genre: GenreSel | null;
   /** Only places on my 想吃 list */
   want: boolean;
+}
+
+const EMPTY_COUNTS = (): Record<Verdict, number> => ({ must: 0, ok: 0, filler: 0, bad: 0 });
+
+function overallVerdict(c: Record<Verdict, number>): Verdict | null {
+  const n = c.must + c.ok + c.filler + c.bad;
+  if (!n) return null;
+  const score = (3 * c.must + 2 * c.ok + c.filler) / n;
+  return score >= 2.5 ? "must" : score >= 1.5 ? "ok" : score >= 0.5 ? "filler" : "bad";
+}
+
+/**
+ * The places of one list, with counts / verdict / review_count as that list sees them, so the
+ * map colours, 安利榜, the 评价 filter and 🎲 all follow the list:
+ *   friends – friends' places, friends' verdicts (as the server sends them)
+ *   account – that virtual account's places, its verdict
+ *   all     – every place, friends' and every account's verdicts together
+ */
+export function projectScope(places: PlaceSummary[], scope: Scope): PlaceSummary[] {
+  if (scope === FRIENDS) return places.filter((p) => p.friend);
+  if (scope === ALL) {
+    return places.map((p) => {
+      const marks = Object.values(p.from);
+      if (!marks.length) return p;
+      const counts = { ...p.counts };
+      for (const m of marks) if (m.verdict) counts[m.verdict]++;
+      return { ...p, counts, verdict: overallVerdict(counts), review_count: p.review_count + marks.reduce((s, m) => s + m.reviews, 0) };
+    });
+  }
+  return places
+    .filter((p) => scope in p.from)
+    .map((p) => {
+      const m = p.from[scope];
+      const counts = EMPTY_COUNTS();
+      if (m.verdict) counts[m.verdict] = 1;
+      return { ...p, counts, verdict: m.verdict, review_count: m.reviews };
+    });
 }
 
 export function regionKeyOf(p: PlaceSummary) {

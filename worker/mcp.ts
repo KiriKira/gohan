@@ -12,6 +12,7 @@ import {
   deleteReview,
   getPlace,
   listPlaces,
+  removeListing,
   setWant,
   storePhoto,
   storePhotoFromUrl,
@@ -20,9 +21,10 @@ import {
   type PlaceSummary,
 } from "./service";
 import { burst, meter, settleLookups, usageToday, type Cost } from "./limits";
-import { afterReviewSaved, refreshPage, siteOrigin } from "./feed";
+import { afterReviewSaved, refreshPage, retirePage, siteOrigin } from "./feed";
 import { HttpError, VERDICT_LABEL, parseVerdict, type Verdict } from "./util";
 import { regionOf } from "../shared/jp";
+import { actingAs, deleteAccount, listAccounts, listAdmins, saveAccount, setAdmin, type VirtualAccount } from "./accounts";
 
 /*
  * A small, stateless MCP server (Streamable HTTP transport, JSON responses).
@@ -36,10 +38,15 @@ const TOOLS = [
   {
     name: "search_places",
     description:
-      "Search the shared list of restaurants friends have eaten at or want to try. Empty query lists the most recent ones. wanted: true lists your own 想吃 (want to eat) list.",
+      "Search the shared list of restaurants friends have eaten at or want to try (小众点评). Empty query lists the most recent ones. wanted: true lists your own 想吃 (want to eat) list. " +
+      "Besides friends' own places there are lists collected from the web, each kept by a virtual account (e.g. every shop a YouTuber visited, see list_virtual_accounts): pass list to search one of them or everything.",
     inputSchema: {
       type: "object",
       properties: {
+        list: {
+          type: "string",
+          description: "\"friends\" (default): friends' own places; a virtual account id from list_virtual_accounts: that account's list; \"all\": everything",
+        },
         query: { type: "string", description: "Matches name, prefecture (東京都), municipality (新宿区), genre or address" },
         verdict: { type: "string", enum: VERDICT_ENUM, description: "Only places whose overall verdict is this" },
         wanted: { type: "boolean", description: "Only places on your own 想吃 (want to eat) list" },
@@ -47,6 +54,65 @@ const TOOLS = [
       },
     },
     annotations: { readOnlyHint: true },
+  },
+  {
+    name: "list_virtual_accounts",
+    description:
+      "List the virtual accounts: each keeps a restaurant list collected from the web, e.g. a YouTuber's ramen shops. Their places are kept apart from friends' own (a place shows up for friends once a friend posts there or saves it), and their verdicts never count toward friends' ones. Admins add places and notes as one by passing `as` (its id) to add_place / add_review.",
+    inputSchema: { type: "object", properties: {} },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: "save_virtual_account",
+    description:
+      "Admins only: create a virtual account (omit account_id) or change one. Avatar: avatar_photo_id from upload_photos, or a public image URL (copied to our storage). Omitted fields stay as they are.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        account_id: { type: "integer", description: "To change an existing account (negative id from list_virtual_accounts)" },
+        name: { type: "string", description: "Shown on its list and its notes, e.g. 爱池面" },
+        bio: { type: "string", description: "One line, e.g. B 站拉面探店 UP 主" },
+        link: { type: "string", description: "Its channel / page" },
+        avatar_photo_id: { type: "string" },
+        avatar_url: { type: "string" },
+      },
+    },
+  },
+  {
+    name: "delete_virtual_account",
+    description: "Admins only: delete a virtual account. It must be empty: unlist its places first (unlist_place).",
+    inputSchema: { type: "object", properties: { account_id: { type: "integer" } }, required: ["account_id"] },
+    annotations: { destructiveHint: true },
+  },
+  {
+    name: "unlist_place",
+    description:
+      "Admins only: take a place off a virtual account's list, deleting that account's notes there. A place nobody else added, posted at or saved is deleted with it.",
+    inputSchema: {
+      type: "object",
+      properties: { as: { type: "integer", description: "The virtual account id" }, place_id: { type: "string" } },
+      required: ["as", "place_id"],
+    },
+    annotations: { destructiveHint: true },
+  },
+  {
+    name: "list_admins",
+    description: "List the site admins. The owner (set in the server config) is always one and is the only one who can change the list (set_admin).",
+    inputSchema: { type: "object", properties: {} },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: "set_admin",
+    description:
+      "Owner only: make someone a site admin or take it away (admin: false). Admins can edit and delete any place, approve people, and manage and post as virtual accounts.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        user: { type: "string", description: "Telegram user id, or @username of someone who has logged in to the site before" },
+        admin: { type: "boolean", default: true },
+      },
+      required: ["user"],
+    },
   },
   {
     name: "get_place",
@@ -91,6 +157,11 @@ const TOOLS = [
         area: { type: "string", description: "Municipality, e.g. 渋谷区, 京都市 — detected automatically if omitted" },
         genre: { type: "string", description: "Tabelog-style genre, e.g. ラーメン, 焼肉, 寿司" },
         want: { type: "boolean", description: "Also save it to your 想吃 (want to eat) list" },
+        as: {
+          type: "integer",
+          description:
+            "Admins only: a virtual account id from list_virtual_accounts. Puts the place on that account's list instead of the friends' list (also when it already exists). Then post its note with add_review + the same as.",
+        },
       },
     },
   },
@@ -143,13 +214,15 @@ const TOOLS = [
   {
     name: "add_review",
     description:
-      "Post to a place. Everything is optional except it can't be empty: you can post only photos now and add the verdict / comment later with update_review. " +
+      "Post to a place. Admins can post as a virtual account by passing as (its id from list_virtual_accounts): the note is shown as that account's, puts the place on its list, and is not announced in the group. " +
+      "Everything is optional except it can't be empty: you can post only photos now and add the verdict / comment later with update_review. " +
       "verdict is one of 必吃 (must eat), 可吃 (fine), 果腹 (just fills you up), 拉完了 (terrible) — only set it when the user said what they thought. " +
       "Photos: photo_ids from upload_photos (best), or public image URLs, or small base64 images (max 6 per call, under 1.5 MB each, and the whole request under 6 MB). Every photo must be 2 MB or less: preferably AVIF, about 2000 px on the long edge (see upload_photos).",
     inputSchema: {
       type: "object",
       properties: {
         place_id: { type: "string" },
+        as: { type: "integer", description: "Admins only: post as this virtual account (id from list_virtual_accounts)" },
         verdict: { type: "string", enum: VERDICT_ENUM },
         comment: { type: "string" },
         photo_ids: { type: "array", items: { type: "string" }, maxItems: MAX_REVIEW_PHOTOS },
@@ -173,7 +246,7 @@ const TOOLS = [
   {
     name: "update_review",
     description:
-      "Edit one of your own posts (see `mine: true` in get_place): set or change the verdict, rewrite the comment, add or remove photos. Omitted fields stay as they are. verdict \"\" clears it.",
+      "Edit one of your own posts (see `mine: true` in get_place; admins can also edit a virtual account's posts): set or change the verdict, rewrite the comment, add or remove photos. Omitted fields stay as they are. verdict \"\" clears it.",
     inputSchema: {
       type: "object",
       properties: {
@@ -189,7 +262,7 @@ const TOOLS = [
   },
   {
     name: "delete_review",
-    description: "Delete one of your own posts and its photos.",
+    description: "Delete one of your own posts and its photos (admins: also a virtual account's).",
     inputSchema: { type: "object", properties: { review_id: { type: "string" } }, required: ["review_id"] },
     annotations: { destructiveHint: true },
   },
@@ -201,7 +274,7 @@ const TOOLS = [
   },
 ];
 
-function brief(p: PlaceSummary, origin: string, me: Me) {
+function brief(p: PlaceSummary, origin: string, me: Me, accounts: VirtualAccount[]) {
   const counts = Object.entries(p.counts)
     .filter(([, n]) => n > 0)
     .map(([k, n]) => `${VERDICT_LABEL[k as Verdict]}×${n}`)
@@ -216,6 +289,12 @@ function brief(p: PlaceSummary, origin: string, me: Me) {
     address: p.address,
     verdict: p.verdict ? VERDICT_LABEL[p.verdict] : null,
     friends: counts || "还没有评价",
+    on_friends_list: p.friend,
+    listed_by: Object.entries(p.from).map(([id, m]) => ({
+      account_id: Number(id),
+      name: accounts.find((a) => a.id === Number(id))?.name ?? id,
+      verdict: m.verdict ? VERDICT_LABEL[m.verdict] : null,
+    })),
     google_rating: p.google_rating,
     google_count: p.google_count,
     tabelog_rating: p.tabelog_rating,
@@ -226,9 +305,9 @@ function brief(p: PlaceSummary, origin: string, me: Me) {
   };
 }
 
-function detail(p: Awaited<ReturnType<typeof getPlace>>, origin: string, me: Me) {
+function detail(p: Awaited<ReturnType<typeof getPlace>>, origin: string, me: Me, accounts: VirtualAccount[]) {
   return {
-    ...brief(p, origin, me),
+    ...brief(p, origin, me, accounts),
     wanted_by: p.wanters.map((w) => w.user.name),
     lat: p.lat,
     lng: p.lng,
@@ -239,6 +318,7 @@ function detail(p: Awaited<ReturnType<typeof getPlace>>, origin: string, me: Me)
     reviews: p.reviews.map((r) => ({
       id: r.id,
       by: r.user.name,
+      ...(r.user.id < 0 ? { virtual_account_id: r.user.id } : {}),
       mine: r.user.id === me.user.id,
       verdict: r.verdict ? VERDICT_LABEL[r.verdict] : null,
       comment: r.body,
@@ -251,6 +331,8 @@ function detail(p: Awaited<ReturnType<typeof getPlace>>, origin: string, me: Me)
 interface Me {
   user: User;
   admin: boolean;
+  /** ADMIN_TELEGRAM_IDS: can make and unmake admins */
+  owner: boolean;
 }
 
 const list = (v: unknown, max: number): unknown[] => (Array.isArray(v) ? v.slice(0, max) : []);
@@ -272,7 +354,12 @@ function toolCost(name: string, a: any): Cost {
       return { writes: 1, photos: list(a.add_photo_urls, 6).length };
     case "delete_review":
     case "set_want":
+    case "delete_virtual_account":
+    case "unlist_place":
+    case "set_admin":
       return { writes: 1 };
+    case "save_virtual_account":
+      return { writes: 1, photos: a.avatar_url ? 1 : 0 };
     default:
       return {};
   }
@@ -303,18 +390,57 @@ async function callTool(
   const cost = toolCost(name, args);
   if (cost.writes || cost.photos) await burst(env, `u:${user.id}`, "write");
   await meter(env, user.id, cost, me.admin);
+  const accounts = name === "whoami" || name === "upload_photos" || name === "lookup_link" ? [] : await listAccounts(env);
+  const needAdmin = () => {
+    if (!me.admin) throw new HttpError(403, "只有管理员可以操作");
+  };
 
   switch (name) {
     case "whoami":
       return { id: user.id, name: user.name, username: user.username, admin: me.admin, usage_today: await usageToday(env, user.id, me.admin) };
+    case "list_virtual_accounts":
+      return { accounts: accounts.map((a) => ({ ...a, avatar_url: a.avatar_url && origin + a.avatar_url })), you_can_post_as_them: me.admin };
+    case "save_virtual_account": {
+      needAdmin();
+      const id = args.account_id === undefined || args.account_id === null ? undefined : Number(args.account_id);
+      const a = await saveAccount(env, user, id, args);
+      return { ...a, avatar_url: a.avatar_url && origin + a.avatar_url };
+    }
+    case "delete_virtual_account":
+      needAdmin();
+      await deleteAccount(env, Number(args.account_id));
+      return { deleted: Number(args.account_id) };
+    case "unlist_place": {
+      needAdmin();
+      const res = await removeListing(env, Number(args.as), String(args.place_id));
+      later(res.deleted ? retirePage(env, site, res.page) : refreshPage(env, site, String(args.place_id)));
+      return { unlisted: true, place_deleted: res.deleted };
+    }
+    case "list_admins":
+      return listAdmins(env);
+    case "set_admin": {
+      if (!me.owner) throw new HttpError(403, "只有站长（配置里的 ADMIN_TELEGRAM_IDS）可以设置管理员");
+      const u = await setAdmin(env, args.user, args.admin !== false);
+      return { user: u, admin: args.admin !== false, ...(await listAdmins(env)) };
+    }
     case "search_places": {
       const verdict = args.verdict ? parseVerdict(args.verdict) ?? undefined : undefined;
-      const places = await listPlaces(env, { q: args.query?.trim() || undefined, verdict, wantedBy: args.wanted === true ? user.id : undefined });
+      const scope = args.list !== undefined && String(args.list).trim() ? String(args.list).trim() : "friends";
+      if (scope !== "friends" && scope !== "all" && !accounts.some((a) => String(a.id) === scope)) {
+        throw new HttpError(400, `Unknown list: use "friends", "all" or a virtual account id from list_virtual_accounts`);
+      }
+      const places = await listPlaces(env, {
+        q: args.query?.trim() || undefined,
+        verdict,
+        // Your own 想吃 list is yours wherever the places came from
+        scope: args.wanted === true ? "all" : scope,
+        wantedBy: args.wanted === true ? user.id : undefined,
+      });
       const limit = Math.min(Math.max(Number(args.limit) || 20, 1), 100);
-      return { total: places.length, places: places.slice(0, limit).map((p) => brief(p, origin, me)) };
+      return { total: places.length, places: places.slice(0, limit).map((p) => brief(p, origin, me, accounts)) };
     }
     case "get_place":
-      return detail(await getPlace(env, String(args.place_id)), origin, me);
+      return detail(await getPlace(env, String(args.place_id)), origin, me, accounts);
     case "lookup_link": {
       const url = String(args.url ?? "");
       const isTabelog = /tabelog\.com/.test(url);
@@ -331,7 +457,8 @@ async function callTool(
       return { results: await googleSearch(env, String(args.query ?? ""), undefined, 8, "lite") };
     }
     case "add_place": {
-      const res = await createPlace(env, user, {
+      const actor = await actingAs(env, user, me.admin, args.as);
+      const res = await createPlace(env, actor, {
         name: args.name,
         lat: args.lat,
         lng: args.lng,
@@ -344,12 +471,12 @@ async function callTool(
         tabelog_url: args.tabelog_url,
         want: args.want === true,
       });
-      return { created: res.created, warnings: res.warnings, place: detail(res.place, origin, me) };
+      return { created: res.created, warnings: res.warnings, place: detail(res.place, origin, me, accounts) };
     }
     case "set_want": {
       const placeId = String(args.place_id);
       await setWant(env, user, placeId, args.want !== false);
-      return detail(await getPlace(env, placeId), origin, me);
+      return detail(await getPlace(env, placeId), origin, me, accounts);
     }
     case "update_place": {
       const p = await updatePlace(
@@ -371,7 +498,7 @@ async function callTool(
         me.admin,
       );
       later(refreshPage(env, site, String(args.place_id)));
-      return detail(p, origin, me);
+      return detail(p, origin, me, accounts);
     }
     case "upload_photos": {
       const t = await createUploadTicket(env, user, Number(args.count) || 1);
@@ -387,13 +514,14 @@ async function callTool(
     case "add_review": {
       const uploaded = await photosFromArgs(env, user, list(args.photo_urls, 6), list(args.photos, 6));
       const ids = [...(Array.isArray(args.photo_ids) ? args.photo_ids : []), ...uploaded];
-      const id = await createReview(env, user, String(args.place_id), {
+      const author = await actingAs(env, user, me.admin, args.as);
+      const id = await createReview(env, { author, uploader: user }, String(args.place_id), {
         verdict: args.verdict,
         body: args.comment ?? args.body,
         photo_ids: ids,
       });
       later(afterReviewSaved(env, site, id));
-      return { review_id: id, place: detail(await getPlace(env, String(args.place_id)), origin, me) };
+      return { review_id: id, place: detail(await getPlace(env, String(args.place_id)), origin, me, accounts) };
     }
     case "update_review": {
       const uploaded = await photosFromArgs(env, user, list(args.add_photo_urls, 6), []);
@@ -402,12 +530,12 @@ async function callTool(
         body: args.comment ?? args.body,
         add_photo_ids: [...(Array.isArray(args.add_photo_ids) ? args.add_photo_ids : []), ...uploaded],
         remove_photo_ids: args.remove_photo_ids,
-      });
+      }, me.admin);
       later(afterReviewSaved(env, site, String(args.review_id)));
-      return { review_id: args.review_id, place: detail(await getPlace(env, placeId), origin, me) };
+      return { review_id: args.review_id, place: detail(await getPlace(env, placeId), origin, me, accounts) };
     }
     case "delete_review":
-      later(refreshPage(env, site, await deleteReview(env, user, String(args.review_id))));
+      later(refreshPage(env, site, await deleteReview(env, user, String(args.review_id), me.admin)));
       return { deleted: args.review_id };
     default:
       throw new RpcError(-32602, `Unknown tool: ${name}`);
@@ -421,7 +549,7 @@ class RpcError extends Error {
 }
 
 async function handleMessage(c: Context<AppEnv>, msg: any) {
-  const me: Me = { user: c.get("user")!, admin: !!c.get("access")?.admin };
+  const me: Me = { user: c.get("user")!, admin: !!c.get("access")?.admin, owner: !!c.get("access")?.owner };
   const origin = new URL(c.req.url).origin;
   const { id, method, params } = msg ?? {};
   if (id === undefined || id === null) return null; // notification

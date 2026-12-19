@@ -25,7 +25,10 @@ import {
   checkSize,
   updatePlace,
   updateReview,
+  addListing,
+  removeListing,
 } from "./service";
+import { actingAs, getAccount, listAccounts } from "./accounts";
 import { burst, meter, recordWebLookups, settleLookups, usageToday, type Cost } from "./limits";
 import { googleUsageReport, setSource, withSource } from "./google";
 import { HttpError, parseVerdict } from "./util";
@@ -182,16 +185,36 @@ api.get("/places", requireViewer, async (c) => {
   const places = await listPlaces(c.env, {
     q: c.req.query("q") || undefined,
     verdict: parseVerdict(c.req.query("verdict")) ?? undefined,
+    scope: c.req.query("scope") || undefined,
   });
   if (places.some((p) => !p.prefecture)) c.executionCtx.waitUntil(backfillAreas(c.env, 3).catch(() => {}));
-  return c.json({ places }, 200, { "cache-control": "no-store" });
+  return c.json({ places, accounts: await listAccounts(c.env) }, 200, { "cache-control": "no-store" });
+});
+
+// ---------- virtual accounts' lists (the accounts themselves are managed over MCP) ----------
+/** A virtual account lists an existing place (without writing a note) */
+api.put("/accounts/:id/places/:placeId", requireAdmin, async (c) => {
+  if (!(await getAccount(c.env, Number(c.req.param("id"))))) throw new HttpError(404, "虚拟账号不存在");
+  await getPlace(c.env, c.req.param("placeId")); // 404 when missing
+  await addListing(c.env, Number(c.req.param("id")), c.req.param("placeId"));
+  return c.json(await getPlace(c.env, c.req.param("placeId")));
+});
+
+/** Take a place off a virtual account's list (with its notes there) */
+api.delete("/accounts/:id/places/:placeId", requireAdmin, async (c) => {
+  const res = await removeListing(c.env, Number(c.req.param("id")), c.req.param("placeId"));
+  if (res.deleted) c.executionCtx.waitUntil(retirePage(c.env, origin(c), res.page));
+  else c.executionCtx.waitUntil(refreshPage(c.env, origin(c), c.req.param("placeId")));
+  return c.json({ ok: true, deleted: res.deleted });
 });
 
 api.get("/places/:id", requireViewer, async (c) => c.json(await getPlace(c.env, c.req.param("id"))));
 
 api.post("/places", requireUser, async (c) => {
   const body = await c.req.json();
-  const res = await createPlace(c.env, c.get("user")!, body);
+  // Admins can add it as a virtual account: it then goes on that account's list, not the friends'
+  const actor = await actingAs(c.env, c.get("user")!, !!c.get("access")?.admin, body.as);
+  const res = await createPlace(c.env, actor, body);
   return c.json(res, res.created ? 201 : 200);
 });
 
@@ -226,19 +249,22 @@ api.delete("/places/:id/want", requireUser, async (c) => {
 });
 
 api.post("/places/:id/reviews", requireUser, async (c) => {
-  const id = await createReview(c.env, c.get("user")!, c.req.param("id"), await c.req.json());
+  const body = await c.req.json();
+  const user = c.get("user")!;
+  const author = await actingAs(c.env, user, !!c.get("access")?.admin, body.as);
+  const id = await createReview(c.env, { author, uploader: user }, c.req.param("id"), body);
   c.executionCtx.waitUntil(afterReviewSaved(c.env, origin(c), id));
   return c.json({ id, place: await getPlace(c.env, c.req.param("id")) }, 201);
 });
 
 api.patch("/reviews/:id", requireUser, async (c) => {
-  const placeId = await updateReview(c.env, c.get("user")!, c.req.param("id"), await c.req.json());
+  const placeId = await updateReview(c.env, c.get("user")!, c.req.param("id"), await c.req.json(), !!c.get("access")?.admin);
   c.executionCtx.waitUntil(afterReviewSaved(c.env, origin(c), c.req.param("id")));
   return c.json({ ok: true, place: await getPlace(c.env, placeId) });
 });
 
 api.delete("/reviews/:id", requireUser, async (c) => {
-  const placeId = await deleteReview(c.env, c.get("user")!, c.req.param("id"));
+  const placeId = await deleteReview(c.env, c.get("user")!, c.req.param("id"), !!c.get("access")?.admin);
   c.executionCtx.waitUntil(refreshPage(c.env, origin(c), placeId));
   return c.json({ ok: true });
 });

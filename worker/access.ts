@@ -7,7 +7,10 @@ import { HttpError, now } from "./util";
  *   1. ALLOWED_TELEGRAM_IDS (manual whitelist)
  *   2. members of TELEGRAM_GROUP_ID (checked with the bot, re-checked every few hours)
  *   3. users an admin approved
- * Everyone else becomes a pending request that group admins approve in Telegram or on the web.
+ * Everyone else becomes a pending request that admins approve in Telegram or on the web.
+ *
+ * Admins: ADMIN_TELEGRAM_IDS (the owner: always an admin, and the only one who can make others
+ * admins, over MCP) plus whoever the owner made one (users.is_admin).
  * With neither a group nor a whitelist configured the site is open to any Telegram user.
  */
 
@@ -15,6 +18,7 @@ import { HttpError, now } from "./util";
 export interface UserAccessRow extends User {
   in_group: number;
   is_group_admin: number;
+  is_admin: number;
   group_checked_at: number | null;
   approval: string | null;
   approval_note: string | null;
@@ -24,7 +28,7 @@ export interface UserAccessRow extends User {
 }
 
 export const USER_COLUMNS =
-  "u.id, u.name, u.username, u.avatar_url, u.in_group, u.is_group_admin, u.group_checked_at, u.approval, u.approval_note, u.requested_at, u.request_chat_id, u.request_msg_id";
+  "u.id, u.name, u.username, u.avatar_url, u.in_group, u.is_group_admin, u.is_admin, u.group_checked_at, u.approval, u.approval_note, u.requested_at, u.request_chat_id, u.request_msg_id";
 
 const RECHECK_AFTER = 6 * 3600;
 
@@ -55,13 +59,14 @@ export async function evaluateAccess(env: Env, row: UserAccessRow, opts: { force
         .run();
     }
   }
-  const admin = envAdmin || (!!groupId(env) && row.is_group_admin === 1);
-  if (isOpenMode(env)) return { status: "ok", via: "open", admin };
-  if (idList(env.ALLOWED_TELEGRAM_IDS).includes(String(row.id))) return { status: "ok", via: "whitelist", admin };
-  if (groupId(env) && row.in_group === 1) return { status: "ok", via: "group", admin };
-  if (row.approval === "approved") return { status: "ok", via: "approved", admin };
-  if (row.approval === "rejected") return { status: "rejected", via: null, admin };
-  return { status: "pending", via: null, admin };
+  const admin = envAdmin || row.is_admin === 1;
+  const owner = envAdmin;
+  if (isOpenMode(env)) return { status: "ok", via: "open", admin, owner };
+  if (idList(env.ALLOWED_TELEGRAM_IDS).includes(String(row.id))) return { status: "ok", via: "whitelist", admin, owner };
+  if (groupId(env) && row.in_group === 1) return { status: "ok", via: "group", admin, owner };
+  if (row.approval === "approved") return { status: "ok", via: "approved", admin, owner };
+  if (row.approval === "rejected") return { status: "rejected", via: null, admin, owner };
+  return { status: "pending", via: null, admin, owner };
 }
 
 export async function loadAccessRow(env: Env, userId: number) {
