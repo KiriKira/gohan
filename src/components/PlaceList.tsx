@@ -78,7 +78,16 @@ export function PlaceList({
   return (
     <div className="list">
       <div className="list-head">
-        {/* The order (安利 / 最新) lives in the 评价 filter's menu; this row is which list + map range */}
+        {/* The order (安利 / 最新) lives in the 评价 filter's menu; this row is the map range + which list */}
+        <button
+          className={`view-toggle ${inView ? "on" : ""}`}
+          aria-pressed={inView}
+          onClick={onInView}
+          title={t("只看地图范围内的店")}
+          aria-label={t("只看地图范围内的店")}
+        >
+          <FrameIcon />
+        </button>
         {accounts.length > 0 ? (
           <ListSwitch
             count={t("{n} 家", { n: filtered ? `${places.length} / ${total}` : total })}
@@ -90,15 +99,6 @@ export function PlaceList({
         ) : (
           <span className="muted small list-count">{t("{n} 家", { n: filtered ? `${places.length} / ${total}` : total })}</span>
         )}
-        <button
-          className={`view-toggle ${inView ? "on" : ""}`}
-          aria-pressed={inView}
-          onClick={onInView}
-          title={t("只看地图范围内的店")}
-          aria-label={t("只看地图范围内的店")}
-        >
-          <FrameIcon />
-        </button>
       </div>
       {places.length === 0 ? (
         <div className="empty">
@@ -155,7 +155,7 @@ function ListSwitch({
   const [open, setOpen] = useState(false);
   // The menu lives in <body> (the panel clips its overflow), placed under the button, or above
   // it when there's no room below (the phone sheet at its lowest)
-  const [pos, setPos] = useState<{ left: number; top?: number; bottom?: number }>({ left: 0 });
+  const [pos, setPos] = useState<{ right: number; top?: number; bottom?: number }>({ right: 0 });
   const root = useRef<HTMLDivElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -205,9 +205,9 @@ function ListSwitch({
         aria-expanded={open}
         onClick={() => {
           const r = root.current!.getBoundingClientRect();
-          const left = Math.max(12, Math.min(r.left, innerWidth - 292));
+          const right = Math.max(12, innerWidth - r.right);
           const up = innerHeight - r.bottom < 40 + 58 * (accounts.length + 2);
-          setPos(up ? { left, bottom: innerHeight - r.top + 8 } : { left, top: r.bottom + 8 });
+          setPos(up ? { right, bottom: innerHeight - r.top + 8 } : { right, top: r.bottom + 8 });
           setOpen((x) => !x);
         }}
         title={t("切换清单")}

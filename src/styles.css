@@ -375,7 +375,7 @@ h3 {
 .list-head {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 8px;
   padding: 0 4px 10px;
 }
@@ -2389,14 +2389,14 @@ textarea.body {
   max-width: calc(100vw - 40px);
   padding: 6px;
   border-radius: 18px;
-  transform-origin: top left;
+  transform-origin: top right;
   animation: ls-in 0.18s var(--ease);
 }
 .ls-menu.ls-up {
-  transform-origin: bottom left;
+  transform-origin: bottom right;
 }
 .list-count {
-  padding-left: 6px;
+  padding-right: 6px;
 }
 /* 排序 inside the 评价 menu */
 .drill-sort {
