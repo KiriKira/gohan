@@ -20,7 +20,8 @@ import {
   updateReview,
   type PlaceSummary,
 } from "./service";
-import { burst, meter, settleLookups, usageToday, type Cost } from "./limits";
+import { burst, meter, usageToday, type Cost } from "./limits";
+import { setCaller } from "./google";
 import { afterReviewSaved, refreshPage, retirePage, siteOrigin } from "./feed";
 import { HttpError, VERDICT_LABEL, parseVerdict, type Verdict } from "./util";
 import { regionOf } from "../shared/jp";
@@ -336,18 +337,15 @@ interface Me {
 }
 
 const list = (v: unknown, max: number): unknown[] => (Array.isArray(v) ? v.slice(0, max) : []);
-const hasLinks = (a: any) => !!(a.google_maps_url ?? a.google_url ?? a.google_place_id ?? a.tabelog_url);
 const MAX_B64_CHARS = 2_000_000; // ≈1.5 MB of image
 
 /** What each tool costs against the daily quota (see limits.ts). */
 function toolCost(name: string, a: any): Cost {
   switch (name) {
-    case "lookup_link":
-    case "search_google_places":
-      return { lookups: 1 };
+    // Google lookups are counted by google.ts (real calls against the daily budget), not here
     case "add_place":
     case "update_place":
-      return { writes: 1, lookups: hasLinks(a) ? 1 : 0 };
+      return { writes: 1 };
     case "add_review":
       return { writes: 1, photos: list(a.photo_urls, 6).length + list(a.photos, 6).length };
     case "update_review":
@@ -634,6 +632,7 @@ export async function mcpHandler(c: Context<AppEnv>) {
   if (Number(c.req.header("content-length") ?? 0) > 6 * 1024 * 1024) {
     return c.json({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Request too large: upload photos with upload_photos" } }, 413);
   }
+  setCaller("mcp", c.get("user")!.id, !!c.get("access")?.admin);
   try {
     await burst(c.env, `u:${c.get("user")!.id}`);
   } catch (e) {
@@ -648,10 +647,8 @@ export async function mcpHandler(c: Context<AppEnv>) {
   if (Array.isArray(body)) {
     if (body.length > 10) return c.json({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "At most 10 messages per batch" } }, 400);
     const out = (await Promise.all(body.map((m) => handleMessage(c, m)))).filter(Boolean);
-    await settleLookups(c.env, c.get("user")!.id);
     return out.length ? c.json(out) : c.body(null, 202);
   }
   const res = await handleMessage(c, body);
-  await settleLookups(c.env, c.get("user")!.id);
   return res ? c.json(res) : c.body(null, 202);
 }
