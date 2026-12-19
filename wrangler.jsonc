@@ -56,15 +56,16 @@
     // Set to "1" only for local development: enables /auth/dev fake login
     "DEV_LOGIN": "",
     // Daily quotas for API-token traffic (MCP + scripts), sized for the Workers free plan.
-    // Format "calls,writes,photos,lookups" per user per day (UTC). Empty = defaults 1000,300,200,100.
-    // Admins get 3× these (the whole-site caps below still apply).
+    // Format "calls,writes,photos,google" per user per day. Empty = defaults 1000,300,200,60.
+    // calls / writes / photos reset at 00:00 UTC; admins get 3× them (the whole-site cap still applies).
+    // google = real Google Places calls per Pacific day, for users who are not admins (admins: no limit).
     "TOKEN_DAILY_QUOTA": "",
-    // Whole site, all tokens together: "calls,lookups" per day. Empty = defaults 20000,300.
+    // Whole site, all tokens together: "calls" per day. Empty = default 20000.
     "TOKEN_GLOBAL_QUOTA": "",
     // Google Places API calls allowed per key per day (Pacific time, like Google's own quota).
     // Empty = 90, under a Demo key's 100. With GOOGLE_MAPS_API_KEY_FALLBACK the site may use twice
-    // this; set it to half if both keys belong to the same Google Cloud project. The cron gets at
-    // most 30 % of the day's total, MCP + API tokens 50 %, the website the rest.
+    // this; set it to half if both keys belong to the same Google Cloud project. The website, MCP and
+    // API tokens share the day's total; the cron gets at most 30 % of it.
     "GOOGLE_DAILY_BUDGET": ""
   },
   // Burst limits per user (and per IP for unauthenticated MCP calls). Counted per Cloudflare

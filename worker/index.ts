@@ -29,8 +29,8 @@ import {
   removeListing,
 } from "./service";
 import { actingAs, getAccount, listAccounts } from "./accounts";
-import { burst, meter, recordWebLookups, settleLookups, usageToday, type Cost } from "./limits";
-import { googleUsageReport, setSource, withSource } from "./google";
+import { burst, meter, recordWebLookups, usageToday, type Cost } from "./limits";
+import { googleUsageReport, setCaller, withSource } from "./google";
 import { HttpError, parseVerdict } from "./util";
 import { requestLang, tr } from "./i18n";
 import { pageResponse } from "./og";
@@ -105,11 +105,15 @@ const api = new Hono<AppEnv>();
 /** Requests made with a personal access token (scripts) share the MCP limits. */
 function tokenCost(method: string, path: string): Cost {
   if (path === "/api/photos" && method === "POST") return { photos: 1 };
-  if (path === "/api/resolve" || path === "/api/search" || path.endsWith("/refresh")) return { lookups: 1 };
-  if (method === "GET") return {};
-  // Adding / editing a place may fetch Google & Tabelog
-  if (/^\/api\/places(\/[^/]+)?$/.test(path) && method !== "DELETE") return { writes: 1, lookups: 1 };
+  // Google lookups are counted by google.ts (real calls), not here
+  if (method === "GET" || path === "/api/resolve" || path === "/api/search" || path.endsWith("/refresh")) return {};
   return { writes: 1 };
+}
+
+/** May call Google / Tabelog: searches, link previews, refreshes, and adding / editing a place. */
+function isLookup(method: string, path: string) {
+  if (path === "/api/resolve" || path === "/api/search" || path.endsWith("/refresh")) return true;
+  return /^\/api\/places(\/[^/]+)?$/.test(path) && method !== "DELETE" && method !== "GET";
 }
 
 api.use("*", async (c, next) => {
@@ -117,17 +121,16 @@ api.use("*", async (c, next) => {
   if (!user) return next();
   const cost = tokenCost(c.req.method, c.req.path);
   if (c.get("viaToken")) {
-    setSource("api");
+    const admin = !!c.get("access")?.admin;
+    setCaller("api", user.id, admin);
     await burst(c.env, `u:${user.id}`);
     if (cost.writes || cost.photos) await burst(c.env, `u:${user.id}`, "write");
-    await meter(c.env, user.id, cost, !!c.get("access")?.admin);
-    await next();
-    await settleLookups(c.env, user.id);
-    return;
+    await meter(c.env, user.id, cost, admin);
+    return next();
   }
   // Website: searches, link previews, refreshes and saves that may call Google / Tabelog get a
   // burst limit, and the Google calls they make are counted (usage.web_lookups)
-  if (!cost.lookups) return next();
+  if (!isLookup(c.req.method, c.req.path)) return next();
   await burst(c.env, `wl:${user.id}`, "lookup");
   await next();
   await recordWebLookups(c.env, user.id);

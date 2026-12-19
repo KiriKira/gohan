@@ -30,9 +30,9 @@ export interface Env {
   DEV_LOGIN?: string;
   /** Default view mode until an admin changes it in the UI: "members" (default) or "public" */
   VIEW_MODE?: string;
-  /** "calls,writes,photos,lookups" per user per day for token traffic */
+  /** "calls,writes,photos,google" per user per day for token traffic (google: real Places calls, non-admins only, Pacific day) */
   TOKEN_DAILY_QUOTA?: string;
-  /** "calls,lookups" per day for all token traffic together */
+  /** "calls" per day for all token traffic together */
   TOKEN_GLOBAL_QUOTA?: string;
   /** Burst limiter for token traffic (any call) */
   TOKEN_LIMITER?: RateLimit;

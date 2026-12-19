@@ -1,6 +1,7 @@
 import type { Env } from "./env";
 import { HttpError } from "./util";
-import { callCtx } from "./google";
+import { callCtx, googleUsageFor } from "./google";
+import { googleKeys } from "./links";
 
 /*
  * Limits for API-token traffic (MCP and scripts), sized for the Cloudflare free plan:
@@ -16,23 +17,23 @@ import { callCtx } from "./google";
  *
  * Friends using the website are not limited by these quotas (the risk is a runaway agent or
  * script), only by a burst limit on lookups; their Google calls are counted in web_lookups.
- * Google itself has its own daily budget on top of all this (google.ts).
+ * Google lookups are not part of these quotas: google.ts counts the real Places calls against
+ * the keys' daily budget (and a personal limit for token users who are not admins).
  */
 
 export interface Usage {
   calls: number;
   writes: number;
   photos: number;
-  lookups: number;
 }
 export type Cost = Partial<Usage>;
 
 // Sized for a group of ~50 with a handful of agent users; the whole-site caps below are what
 // protects the free plan (and the Google Places bill), so per-person quotas can be generous.
-const DEFAULT_USER: Usage = { calls: 1000, writes: 300, photos: 200, lookups: 100 };
+const DEFAULT_USER: Usage = { calls: 1000, writes: 300, photos: 200 };
 /** Admins get this many times the per-person quota (whole-site caps still apply). */
 const ADMIN_FACTOR = 3;
-const DEFAULT_GLOBAL = { calls: 20_000, lookups: 300 };
+const DEFAULT_GLOBAL = { calls: 20_000 };
 
 function parseList(s: string | undefined): number[] {
   return (s ?? "").split(",").map((x) => Number(x.trim()));
@@ -48,15 +49,14 @@ export function quotas(env: Env, admin = false) {
       calls: pick(u[0], DEFAULT_USER.calls) * f,
       writes: pick(u[1], DEFAULT_USER.writes) * f,
       photos: pick(u[2], DEFAULT_USER.photos) * f,
-      lookups: pick(u[3], DEFAULT_USER.lookups) * f,
     },
-    global: { calls: pick(g[0], DEFAULT_GLOBAL.calls), lookups: pick(g[1], DEFAULT_GLOBAL.lookups) },
+    global: { calls: pick(g[0], DEFAULT_GLOBAL.calls) },
   };
 }
 
 export const today = () => new Date().toISOString().slice(0, 10);
 
-const LABEL: Record<keyof Usage, string> = { calls: "调用", writes: "写入", photos: "照片", lookups: "外部评分查询" };
+const LABEL: Record<keyof Usage, string> = { calls: "调用", writes: "写入", photos: "照片" };
 
 const BURST_MSG = {
   any: "请求太频繁了，歇一分钟再继续",
@@ -81,20 +81,19 @@ export async function burst(env: Env, key: string, kind: "any" | "write" | "look
  * a looping client stays refused until the reset.
  */
 export async function meter(env: Env, userId: number, cost: Cost, admin = false): Promise<Usage> {
-  const c = { calls: cost.calls ?? 1, writes: cost.writes ?? 0, photos: cost.photos ?? 0, lookups: cost.lookups ?? 0 };
+  const c = { calls: cost.calls ?? 1, writes: cost.writes ?? 0, photos: cost.photos ?? 0 };
   const day = today();
   const [mine, all] = await env.DB.batch<any>([
     env.DB.prepare(
-      `INSERT INTO usage (day, user_id, calls, writes, photos, lookups) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+      `INSERT INTO usage (day, user_id, calls, writes, photos) VALUES (?1, ?2, ?3, ?4, ?5)
        ON CONFLICT (day, user_id) DO UPDATE SET
-         calls = calls + excluded.calls, writes = writes + excluded.writes,
-         photos = photos + excluded.photos, lookups = lookups + excluded.lookups
-       RETURNING calls, writes, photos, lookups`,
-    ).bind(day, userId, c.calls, c.writes, c.photos, c.lookups),
-    env.DB.prepare("SELECT COALESCE(SUM(calls), 0) AS calls, COALESCE(SUM(lookups), 0) AS lookups FROM usage WHERE day = ?1").bind(day),
+         calls = calls + excluded.calls, writes = writes + excluded.writes, photos = photos + excluded.photos
+       RETURNING calls, writes, photos`,
+    ).bind(day, userId, c.calls, c.writes, c.photos),
+    env.DB.prepare("SELECT COALESCE(SUM(calls), 0) AS calls FROM usage WHERE day = ?1").bind(day),
   ]);
   const used = mine.results[0] as Usage;
-  const total = all.results[0] as { calls: number; lookups: number };
+  const total = all.results[0] as { calls: number };
   const q = quotas(env, admin);
   for (const k of Object.keys(LABEL) as (keyof Usage)[]) {
     if (c[k] > 0 && used[k] > q.user[k]) {
@@ -102,30 +101,7 @@ export async function meter(env: Env, userId: number, cost: Cost, admin = false)
     }
   }
   if (total.calls > q.global.calls) throw new HttpError(429, "全站今天的 API 额度用完了，明天再来");
-  if (c.lookups > 0 && total.lookups > q.global.lookups) {
-    throw new HttpError(429, "全站今天的外部评分查询额度用完了，明天再来（网页上手动加店不受影响）");
-  }
-  const ctx = callCtx();
-  if (ctx) ctx.lookupsCharged += c.lookups;
   return used;
-}
-
-/**
- * After a token request: a lookup is charged as 1 up front, but one link can take several Google
- * calls (details, then a search, then a retry). Charge the difference, so `lookups` counts
- * real Google calls. Never throws: the work is done by now.
- */
-export async function settleLookups(env: Env, userId: number) {
-  const ctx = callCtx();
-  if (!ctx) return;
-  const extra = ctx.googleCalls - ctx.lookupsCharged;
-  if (extra <= 0) return;
-  ctx.lookupsCharged = ctx.googleCalls;
-  try {
-    await env.DB.prepare("UPDATE usage SET lookups = lookups + ?1 WHERE day = ?2 AND user_id = ?3").bind(extra, today(), userId).run();
-  } catch (e) {
-    console.warn("settle lookups", e);
-  }
 }
 
 /** Website: count the Google calls a person's request made (visibility only, no quota). */
@@ -145,15 +121,18 @@ export async function recordWebLookups(env: Env, userId: number) {
 }
 
 export async function usageToday(env: Env, userId: number, admin = false) {
-  const row = await env.DB.prepare("SELECT calls, writes, photos, lookups FROM usage WHERE day = ?1 AND user_id = ?2")
-    .bind(today(), userId)
-    .first<Usage>();
+  const [row, google] = await Promise.all([
+    env.DB.prepare("SELECT calls, writes, photos FROM usage WHERE day = ?1 AND user_id = ?2").bind(today(), userId).first<Usage>(),
+    googleKeys(env).length ? googleUsageFor(env, googleKeys(env).length, userId, admin).catch(() => null) : null,
+  ]);
   const q = quotas(env, admin).user;
-  const used = row ?? { calls: 0, writes: 0, photos: 0, lookups: 0 };
+  const used = row ?? { calls: 0, writes: 0, photos: 0 };
   return {
     day: today(),
     resets_at: new Date(Date.parse(`${today()}T00:00:00Z`) + 86_400_000).toISOString(),
     used,
     limit: q,
+    /** Real Google calls by this token user today (Pacific day, resets ~17:00 JST) */
+    google,
   };
 }

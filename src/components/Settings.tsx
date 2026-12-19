@@ -64,7 +64,7 @@ function GoogleUsage() {
   const bars: [string, number, number][] = [
     [t("今天合计"), u.today.total, u.capacity],
     [t("网页"), src.web ?? 0, u.capacity],
-    ["MCP / API", (src.mcp ?? 0) + (src.api ?? 0), u.shares.agents],
+    ["MCP / API", (src.mcp ?? 0) + (src.api ?? 0), u.capacity],
     [t("后台任务"), src.cron ?? 0, u.shares.cron],
     ...u.today.by_key.map(
       (n, i) =>
@@ -160,7 +160,6 @@ function McpTokens({ toast }: { toast(m: string): void }) {
                   ["calls", t("调用")],
                   ["writes", t("写入")],
                   ["photos", t("照片")],
-                  ["lookups", t("评分查询")],
                 ] as const
               ).map(([k, label]) => (
                 <div key={k} className="usage-item">
@@ -174,6 +173,26 @@ function McpTokens({ toast }: { toast(m: string): void }) {
                 </div>
               ))}
             </div>
+            {usage.google && (
+              <>
+                <div className="small muted" style={{ marginTop: 12 }}>
+                  {usage.google.limit === null
+                    ? t("Google 查询（按太平洋时间，日本时间约 17:00 重置；管理员不设个人上限，和全站共用当天额度）")
+                    : t("Google 查询（按太平洋时间，日本时间约 17:00 重置；只算真正调了 Google 的次数）")}
+                </div>
+                <div className="usage-grid">
+                  <div className="usage-item">
+                    <div className="usage-bar">
+                      <span style={{ width: `${Math.min(100, (usage.google.used / Math.max(1, usage.google.used + usage.google.left)) * 100)}%` }} />
+                    </div>
+                    <div className="small">
+                      {t("已用")} <b>{usage.google.used}</b>
+                      <span className="muted"> · {t("还能用 {n} 次", { n: usage.google.left })}</span>
+                    </div>
+                  </div>
+                </div>
+              </>
+            )}
           </div>
         )}
         <form
