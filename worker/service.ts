@@ -458,7 +458,8 @@ export async function updatePlace(env: Env, user: User, id: string, input: Place
       set("google_place_id", info.google_place_id ?? (newPid ? pid : null));
       set("google_rating", info.google_rating ?? null);
       set("google_count", info.google_count ?? null);
-      set("google_rated_at", info.google_place_id ? now() : null);
+      // Only when Google was actually asked: a place id kept while out of budget stays due
+      set("google_rated_at", info.google_place_id && info.google_rating !== undefined ? now() : null);
     } else if (gChanged) {
       set("google_url", null);
       set("google_place_id", null);
@@ -470,7 +471,7 @@ export async function updatePlace(env: Env, user: User, id: string, input: Place
       set("google_place_id", info.google_place_id);
       set("google_rating", info.google_rating ?? null);
       set("google_count", info.google_count ?? null);
-      set("google_rated_at", now());
+      set("google_rated_at", info.google_rating !== undefined ? now() : null);
     }
     if (t !== undefined && t !== cur.tabelog_url) {
       set("tabelog_url", t ? info.tabelog_url ?? null : null);
