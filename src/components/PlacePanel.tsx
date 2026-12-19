@@ -116,7 +116,7 @@ export function PlacePanel({ id, me, canPost, admin, version, onChanged, toast, 
         <div className="grow" />
         {canEdit && (
           <button className="icon-btn" onClick={() => setEditing((x) => !x)} aria-label={t("编辑店铺信息")} title={t("编辑店铺信息")}>
-            ✎
+            <span className="flip-x">✎</span>
           </button>
         )}
       </div>
