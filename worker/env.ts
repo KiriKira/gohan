@@ -53,6 +53,8 @@ export interface Access {
   status: "ok" | "pending" | "rejected";
   via: "open" | "whitelist" | "group" | "approved" | null;
   admin: boolean;
+  /** Listed in ADMIN_TELEGRAM_IDS: can make and unmake admins */
+  owner: boolean;
 }
 
 export type AppEnv = {

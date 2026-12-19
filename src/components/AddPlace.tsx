@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { api, fmtCount, type Candidate, type LinkInfo } from "../api";
+import { api, fmtCount, type Candidate, type LinkInfo, type VirtualAccount } from "../api";
+import { Avatar } from "./Ratings";
 import { navigate } from "../router";
 import { GENRE_NAMES } from "../genres";
 import { t } from "../i18n";
@@ -11,6 +12,10 @@ interface Props {
   googleEnabled: boolean;
   mapCenter(): { lat: number; lng: number };
   pickLocation(): Promise<{ lat: number; lng: number } | null>;
+  /** Admins: the virtual accounts they can add places as (empty for everyone else) */
+  accounts: VirtualAccount[];
+  /** Preselected account (the list the map is showing) */
+  defaultAccount: number | null;
   onCreated(): void;
   toast(m: string): void;
 }
@@ -22,8 +27,10 @@ const tabelogSearchUrl = (name: string) => {
   return `https://tabelog.com/rstLst/?vs=1&sa=&sk=${kw}&sw=${kw}`;
 };
 
-export function AddPlace({ googleEnabled, mapCenter, pickLocation, onCreated, toast }: Props) {
+export function AddPlace({ googleEnabled, mapCenter, pickLocation, accounts, defaultAccount, onCreated, toast }: Props) {
   const [mode, setMode] = useState<Mode>("link");
+  const [asId, setAsId] = useState<number | null>(defaultAccount);
+  const account = accounts.find((a) => a.id === asId) ?? null;
   const [google, setGoogle] = useState("");
   const [tabelog, setTabelog] = useState("");
   const [info, setInfo] = useState<LinkInfo | null>(null);
@@ -124,9 +131,13 @@ export function AddPlace({ googleEnabled, mapCenter, pickLocation, onCreated, to
           placeId ??
           (mode === "link" && isGoogle(google) && resolvedGoogle === google.trim() ? info?.google_place_id : undefined) ??
           undefined,
+        ...(account ? { as: account.id } : {}),
       });
       onCreated();
-      if (res.created) {
+      if (account) {
+        toast(res.created ? t("已加到「{name}」", { name: account.name }) : t("这家店已经在地图上了，已加到「{name}」", { name: account.name }));
+        navigate(`/p/${res.place.id}/review?as=${account.id}`, true);
+      } else if (res.created) {
         toast(t("已添加，顺手写个点评吧"));
         navigate(`/p/${res.place.id}/review`, true);
       } else {
@@ -148,6 +159,21 @@ export function AddPlace({ googleEnabled, mapCenter, pickLocation, onCreated, to
         </button>
         <h2 className="grow">{t("记一家店")}</h2>
       </div>
+
+      {/* Admins: add it as a virtual account (goes on that account's list, not the friends') */}
+      {accounts.length > 0 && (
+        <div className="as-account" role="radiogroup" aria-label={t("记到哪里")}>
+          <span className="muted small">{t("记到")}</span>
+          <button role="radio" aria-checked={!account} className={`chip ${!account ? "on" : ""}`} onClick={() => setAsId(null)}>
+            🍚 {t("小众点评")}
+          </button>
+          {accounts.map((a) => (
+            <button key={a.id} role="radio" aria-checked={account?.id === a.id} className={`chip ${account?.id === a.id ? "on" : ""}`} onClick={() => setAsId(a.id)}>
+              <Avatar user={a} size={20} /> {a.name}
+            </button>
+          ))}
+        </div>
+      )}
 
       <div className="seg">
         {(

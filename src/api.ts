@@ -9,6 +9,20 @@ export interface User {
   avatar_url: string | null;
 }
 
+/** A virtual account: keeps a restaurant list collected from the web (e.g. a YouTuber's ramen shops). Negative id. */
+export interface VirtualAccount {
+  id: number;
+  name: string;
+  avatar_url: string | null;
+  bio: string | null;
+  link: string | null;
+}
+
+export interface ListMark {
+  verdict: Verdict | null;
+  reviews: number;
+}
+
 export interface PlaceSummary {
   id: string;
   name: string;
@@ -31,9 +45,14 @@ export interface PlaceSummary {
   ratings_updated_at: number | null;
   created_by: number | null;
   created_at: number;
+  /** Friends' verdicts (virtual accounts never count here; see projectScope for the other lists) */
   counts: Record<Verdict, number>;
   verdict: Verdict | null;
   review_count: number;
+  /** On the friends' own list (小众点评): a friend added it, posted there or wants it */
+  friend: boolean;
+  /** Virtual accounts listing it, by account id */
+  from: Record<string, ListMark>;
   cover: string | null;
   cover_alt: string | null;
   last_activity: number;
@@ -57,6 +76,7 @@ export interface Review {
   body: string;
   created_at: number;
   updated_at: number;
+  /** A virtual account when user.id < 0 */
   user: User;
   photos: Photo[];
 }
@@ -189,7 +209,10 @@ export const api = {
   members: () => req<{ members: Member[] }>("GET", "/api/admin/members"),
   decide: (id: number, action: "approve" | "reject" | "revoke") =>
     req<{ members: Member[] }>("POST", `/api/admin/members/${id}`, { action }),
-  places: () => req<{ places: PlaceSummary[] }>("GET", "/api/places"),
+  places: () => req<{ places: PlaceSummary[]; accounts: VirtualAccount[] }>("GET", "/api/places"),
+  list: (accountId: number, placeId: string) => req<PlaceDetail>("PUT", `/api/accounts/${accountId}/places/${placeId}`),
+  unlist: (accountId: number, placeId: string) =>
+    req<{ ok: true; deleted: boolean }>("DELETE", `/api/accounts/${accountId}/places/${placeId}`),
   place: (id: string) => req<PlaceDetail>("GET", `/api/places/${id}`),
   createPlace: (body: Record<string, unknown>) =>
     req<{ place: PlaceDetail; created: boolean; warnings: string[] }>("POST", "/api/places", body),
@@ -203,7 +226,7 @@ export const api = {
       "GET",
       `/api/search?q=${encodeURIComponent(q)}${near ? `&lat=${near.lat}&lng=${near.lng}` : ""}`,
     ),
-  review: (placeId: string, body: { verdict: Verdict | null; body: string; photo_ids: string[] }) =>
+  review: (placeId: string, body: { verdict: Verdict | null; body: string; photo_ids: string[]; as?: number }) =>
     req<{ id: string; place: PlaceDetail }>("POST", `/api/places/${placeId}/reviews`, body),
   updateReview: (id: string, body: { verdict?: Verdict | null; body?: string; photo_ids?: string[] }) =>
     req<{ ok: true; place: PlaceDetail }>("PATCH", `/api/reviews/${id}`, body),

@@ -95,7 +95,8 @@ export function placeFacts(place: Record<string, any>): string {
 /** "🔥 必吃×2 👌 可吃×1": each friend's latest verdict counts, as on the map. Reviews newest first. */
 export function verdictTally(reviews: { user_id: number; verdict: Verdict | null }[]): string {
   const latest = new Map<number, Verdict>();
-  for (const r of reviews) if (r.verdict && !latest.has(r.user_id)) latest.set(r.user_id, r.verdict);
+  // 网络来源 (negative ids) don't count: they aren't friends
+  for (const r of reviews) if (r.verdict && r.user_id > 0 && !latest.has(r.user_id)) latest.set(r.user_id, r.verdict);
   const counts: Record<string, number> = {};
   for (const v of latest.values()) counts[v] = (counts[v] ?? 0) + 1;
   return (Object.keys(VERDICT) as Verdict[])

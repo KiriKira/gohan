@@ -31,10 +31,22 @@ export interface PlaceRow {
   updated_at: number;
 }
 
+/** A virtual account listing the place: its latest verdict there and how many posts it made */
+export interface ListMark {
+  verdict: Verdict | null;
+  reviews: number;
+}
+
 export interface PlaceSummary extends PlaceRow {
+  /** Friends' verdicts only (real accounts): virtual accounts never count here */
   counts: Record<Verdict, number>;
   verdict: Verdict | null;
+  /** Friends' posts */
   review_count: number;
+  /** On the friends' own list (小众点评): a real person added it, posted there or wants it */
+  friend: boolean;
+  /** Virtual accounts listing it, by account id */
+  from: Record<string, ListMark>;
   cover: string | null;
   /** WebP copy of an AVIF cover, for browsers without AVIF */
   cover_alt: string | null;
@@ -47,14 +59,17 @@ const SUMMARY_SQL = `
 WITH latest AS (
   SELECT r.place_id, r.verdict,
          ROW_NUMBER() OVER (PARTITION BY r.place_id, r.user_id ORDER BY r.created_at DESC, r.rowid DESC) AS rn
-  FROM reviews r WHERE r.verdict IS NOT NULL
+  FROM reviews r WHERE r.verdict IS NOT NULL AND r.user_id > 0
 )
 SELECT p.*,
   COALESCE(SUM(l.verdict = 'must'), 0)   AS c_must,
   COALESCE(SUM(l.verdict = 'ok'), 0)     AS c_ok,
   COALESCE(SUM(l.verdict = 'filler'), 0) AS c_filler,
   COALESCE(SUM(l.verdict = 'bad'), 0)    AS c_bad,
-  (SELECT COUNT(*) FROM reviews rr WHERE rr.place_id = p.id) AS review_count,
+  (SELECT COUNT(*) FROM reviews rr WHERE rr.place_id = p.id AND rr.user_id > 0) AS review_count,
+  (COALESCE(p.created_by, 0) >= 0
+     OR EXISTS (SELECT 1 FROM reviews rr WHERE rr.place_id = p.id AND rr.user_id > 0)
+     OR EXISTS (SELECT 1 FROM wants w WHERE w.place_id = p.id AND w.user_id > 0)) AS friend,
   (SELECT MAX(rr.created_at) FROM reviews rr WHERE rr.place_id = p.id) AS last_review_at,
   (SELECT ph.r2_key FROM photos ph JOIN reviews r2 ON r2.id = ph.review_id
      WHERE r2.place_id = p.id ORDER BY r2.created_at DESC, r2.rowid DESC, ph.position LIMIT 1) AS cover,
@@ -72,12 +87,35 @@ function overallVerdict(c: Record<Verdict, number>): Verdict | null {
   return score >= 2.5 ? "must" : score >= 1.5 ? "ok" : score >= 0.5 ? "filler" : "bad";
 }
 
-function toSummary(row: any): PlaceSummary {
-  const { c_must, c_ok, c_filler, c_bad, last_review_at, cover, cover_alt, want_ids, ...rest } = row;
+/** Which virtual accounts list each place (all places, or one), with the account's verdict there. */
+const MARKS_SQL = `
+SELECT l.place_id, l.user_id,
+  (SELECT COUNT(*) FROM reviews r WHERE r.place_id = l.place_id AND r.user_id = l.user_id) AS n,
+  (SELECT r.verdict FROM reviews r WHERE r.place_id = l.place_id AND r.user_id = l.user_id AND r.verdict IS NOT NULL
+     ORDER BY r.created_at DESC, r.rowid DESC LIMIT 1) AS verdict
+FROM listings l
+`;
+
+async function listMarks(env: Env, placeId?: string) {
+  const stmt = placeId ? env.DB.prepare(`${MARKS_SQL} WHERE l.place_id = ?1`).bind(placeId) : env.DB.prepare(MARKS_SQL);
+  const { results } = await stmt.all<{ place_id: string; user_id: number; n: number; verdict: Verdict | null }>();
+  const out = new Map<string, Record<string, ListMark>>();
+  for (const r of results) {
+    const m = out.get(r.place_id) ?? {};
+    m[String(r.user_id)] = { verdict: r.verdict ?? null, reviews: r.n };
+    out.set(r.place_id, m);
+  }
+  return out;
+}
+
+function toSummary(row: any, from: Record<string, ListMark> = {}): PlaceSummary {
+  const { c_must, c_ok, c_filler, c_bad, last_review_at, cover, cover_alt, want_ids, friend, ...rest } = row;
   const counts = { must: c_must, ok: c_ok, filler: c_filler, bad: c_bad };
   return {
     ...rest,
     counts,
+    friend: !!friend,
+    from,
     verdict: overallVerdict(counts),
     cover: cover ? `/photos/${cover}` : null,
     cover_alt: cover_alt ? `/photos/${cover_alt}` : null,
@@ -115,13 +153,20 @@ async function allPlaces(env: Env): Promise<PlaceSummary[]> {
   const { results } = await env.DB.prepare(
     `${SUMMARY_SQL} GROUP BY p.id ORDER BY COALESCE(last_review_at, p.created_at) DESC LIMIT 5000`,
   ).all();
-  const places = results.map(toSummary);
+  const marks = await listMarks(env);
+  const places = results.map((r: any) => toSummary(r, marks.get(r.id)));
   listCache = { version, places };
   return places;
 }
 
-export async function listPlaces(env: Env, opts: { q?: string; verdict?: Verdict; wantedBy?: number; limit?: number } = {}) {
+/** scope: "friends" (小众点评), "all", or a virtual account id */
+export async function listPlaces(
+  env: Env,
+  opts: { q?: string; verdict?: Verdict; wantedBy?: number; limit?: number; scope?: string } = {},
+) {
   let places = await allPlaces(env);
+  if (opts.scope === "friends") places = places.filter((p) => p.friend);
+  else if (opts.scope && opts.scope !== "all") places = places.filter((p) => opts.scope! in p.from);
   if (opts.q) {
     const q = normalizeText(opts.q);
     places = places.filter((p) =>
@@ -136,7 +181,7 @@ export async function listPlaces(env: Env, opts: { q?: string; verdict?: Verdict
 export async function getPlace(env: Env, id: string) {
   const row = await env.DB.prepare(`${SUMMARY_SQL} WHERE p.id = ?1 GROUP BY p.id`).bind(id).first();
   if (!row) throw new HttpError(404, "店铺不存在");
-  const place = toSummary(row);
+  const place = toSummary(row, (await listMarks(env, id)).get(id));
   const [{ results: reviews }, { results: photos }, { results: wanters }] = await env.DB.batch([
     env.DB.prepare(
       `SELECT r.id, r.verdict, r.body, r.created_at, r.updated_at,
@@ -203,6 +248,47 @@ export interface PlaceInput {
   want?: boolean;
 }
 
+const virtual = (u: { id: number }) => u.id < 0;
+
+/** A virtual account lists a place (no-op when it already does). */
+export async function addListing(env: Env, accountId: number, placeId: string) {
+  const res = await env.DB.prepare("INSERT OR IGNORE INTO listings (user_id, place_id) VALUES (?1, ?2)").bind(accountId, placeId).run();
+  if (res.meta.changes) await touch(env);
+}
+
+/**
+ * Takes a place off a virtual account's list, with the account's posts there. A place that then
+ * belongs to nobody (no friend activity, no other list) is deleted. Returns its Telegraph page when deleted.
+ */
+export async function removeListing(env: Env, accountId: number, placeId: string) {
+  if (!virtual({ id: accountId })) throw new HttpError(404, "虚拟账号不存在");
+  const s = { user_id: accountId };
+  const { results: photos } = await env.DB.prepare(
+    "SELECT ph.r2_key FROM photos ph JOIN reviews r ON r.id = ph.review_id WHERE r.place_id = ?1 AND r.user_id = ?2",
+  )
+    .bind(placeId, s.user_id)
+    .all<{ r2_key: string }>();
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM photos WHERE review_id IN (SELECT id FROM reviews WHERE place_id = ?1 AND user_id = ?2)").bind(placeId, s.user_id),
+    env.DB.prepare("DELETE FROM reviews WHERE place_id = ?1 AND user_id = ?2").bind(placeId, s.user_id),
+    env.DB.prepare("DELETE FROM listings WHERE user_id = ?1 AND place_id = ?2").bind(accountId, placeId),
+  ]);
+  if (photos.length) await env.PHOTOS.delete(photos.flatMap((p) => [p.r2_key, altKey(p.r2_key)]));
+  await touch(env);
+  const orphan = await env.DB.prepare(
+    `SELECT telegraph_path FROM places p WHERE p.id = ?1 AND p.created_by < 0
+       AND NOT EXISTS (SELECT 1 FROM reviews WHERE place_id = p.id)
+       AND NOT EXISTS (SELECT 1 FROM wants WHERE place_id = p.id)
+       AND NOT EXISTS (SELECT 1 FROM listings WHERE place_id = p.id)`,
+  )
+    .bind(placeId)
+    .first<{ telegraph_path: string | null }>();
+  if (!orphan) return { deleted: false, page: null };
+  await env.DB.prepare("DELETE FROM places WHERE id = ?1").bind(placeId).run();
+  await touch(env);
+  return { deleted: true, page: orphan.telegraph_path };
+}
+
 function validPrefecture(p: unknown): string | undefined {
   return typeof p === "string" && PREFECTURES.some((x) => x.name === p) ? p : undefined;
 }
@@ -261,7 +347,8 @@ export async function createPlace(env: Env, user: User, input: PlaceInput) {
 
   const dup = await findDuplicate(env, { google_place_id: info.google_place_id, tabelog_url: info.tabelog_url, name, lat, lng });
   if (dup) {
-    if (input.want === true) await setWant(env, user, dup, true);
+    if (input.want === true && !virtual(user)) await setWant(env, user, dup, true);
+    if (virtual(user)) await addListing(env, user.id, dup);
     return { place: await getPlace(env, dup), created: false, warnings: info.warnings };
   }
 
@@ -306,7 +393,8 @@ export async function createPlace(env: Env, user: User, input: PlaceInput) {
       info.google_place_id && info.google_rating !== undefined ? now() : null,
     )
     .run();
-  if (input.want === true) await env.DB.prepare("INSERT OR IGNORE INTO wants (user_id, place_id) VALUES (?1, ?2)").bind(user.id, id).run();
+  if (virtual(user)) await addListing(env, user.id, id);
+  if (input.want === true && !virtual(user)) await env.DB.prepare("INSERT OR IGNORE INTO wants (user_id, place_id) VALUES (?1, ?2)").bind(user.id, id).run();
   await touch(env);
   return { place: await getPlace(env, id), created: true, warnings: info.warnings };
 }
@@ -673,6 +761,16 @@ function readIds(v: unknown): string[] | undefined {
   return [...new Set(v.filter((x): x is string => typeof x === "string" && x.length > 0))];
 }
 
+/**
+ * Who a review write is made as, and whose uploads it may use. An admin posting as a virtual
+ * account attaches photos they uploaded themselves (they move to the virtual account).
+ */
+export interface Author {
+  author: User;
+  uploader: User;
+}
+const self = (u: User | Author): Author => ("author" in u ? u : { author: u, uploader: u });
+
 /** Photos the user uploaded and hasn't used in a review yet. */
 async function checkUnattached(env: Env, user: User, ids: string[]) {
   if (!ids.length) return;
@@ -695,10 +793,11 @@ const EMPTY_REVIEW = "点评至少要有评价、文字或照片中的一样";
  */
 export async function createReview(
   env: Env,
-  user: User,
+  who: User | Author,
   placeId: string,
   input: { verdict?: unknown; body?: unknown; photo_ids?: unknown },
 ) {
+  const { author, uploader } = self(who);
   const verdict = readVerdict(input.verdict) ?? null;
   const body = readBody(input.body) ?? "";
   const photoIds = readIds(input.photo_ids) ?? [];
@@ -706,25 +805,31 @@ export async function createReview(
   if (!verdict && !body && !photoIds.length) throw new HttpError(400, EMPTY_REVIEW);
   const place = await env.DB.prepare("SELECT id FROM places WHERE id = ?1").bind(placeId).first();
   if (!place) throw new HttpError(404, "店铺不存在");
-  await checkUnattached(env, user, photoIds);
+  await checkUnattached(env, uploader, photoIds);
 
   const id = newId(12);
+  const asVirtual = virtual(author);
   await env.DB.batch([
     // Posting means you've been: the place comes off your 想吃 list
-    env.DB.prepare("DELETE FROM wants WHERE user_id = ?1 AND place_id = ?2").bind(user.id, placeId),
-    env.DB.prepare("INSERT INTO reviews (id, place_id, user_id, verdict, body) VALUES (?1, ?2, ?3, ?4, ?5)").bind(
+    env.DB.prepare("DELETE FROM wants WHERE user_id = ?1 AND place_id = ?2").bind(author.id, placeId),
+    // A virtual account's notes are never announced in the Telegram feed (a bulk import would flood it)
+    env.DB.prepare("INSERT INTO reviews (id, place_id, user_id, verdict, body, announced_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)").bind(
       id,
       placeId,
-      user.id,
+      author.id,
       verdict,
       body,
+      asVirtual ? now() : null,
     ),
+    // …and posting as one lists the place under it
+    ...(asVirtual ? [env.DB.prepare("INSERT OR IGNORE INTO listings (user_id, place_id) VALUES (?1, ?2)").bind(author.id, placeId)] : []),
     ...photoIds.map((pid, i) =>
-      env.DB.prepare("UPDATE photos SET review_id = ?1, position = ?2 WHERE id = ?3 AND user_id = ?4 AND review_id IS NULL").bind(
+      env.DB.prepare("UPDATE photos SET review_id = ?1, position = ?2, user_id = ?3 WHERE id = ?4 AND user_id = ?5 AND review_id IS NULL").bind(
         id,
         i,
+        author.id,
         pid,
-        user.id,
+        uploader.id,
       ),
     ),
   ]);
@@ -743,12 +848,13 @@ export async function updateReview(
   user: User,
   id: string,
   input: { verdict?: unknown; body?: unknown; photo_ids?: unknown; add_photo_ids?: unknown; remove_photo_ids?: unknown },
+  admin = false,
 ) {
   const r = await env.DB.prepare("SELECT user_id, place_id, verdict, body FROM reviews WHERE id = ?1")
     .bind(id)
     .first<{ user_id: number; place_id: string; verdict: Verdict | null; body: string }>();
   if (!r) throw new HttpError(404, "点评不存在");
-  if (r.user_id !== user.id) throw new HttpError(403, "只能修改自己的点评");
+  const author = reviewAuthor(r.user_id, user, admin, "只能修改自己的点评");
 
   const verdictIn = readVerdict(input.verdict);
   const bodyIn = readBody(input.body);
@@ -774,7 +880,13 @@ export async function updateReview(
     env.DB.prepare("UPDATE reviews SET verdict = ?1, body = ?2, updated_at = ?3 WHERE id = ?4").bind(verdict, body, now(), id),
     ...removed.map((p) => env.DB.prepare("DELETE FROM photos WHERE id = ?1").bind(p.id)),
     ...next.map((pid, i) =>
-      env.DB.prepare("UPDATE photos SET review_id = ?1, position = ?2 WHERE id = ?3 AND user_id = ?4").bind(id, i, pid, user.id),
+      env.DB.prepare("UPDATE photos SET review_id = ?1, position = ?2, user_id = ?3 WHERE id = ?4 AND user_id IN (?3, ?5)").bind(
+        id,
+        i,
+        author,
+        pid,
+        user.id,
+      ),
     ),
   ]);
   if (removed.length) await env.PHOTOS.delete(removed.flatMap((p) => [p.r2_key, altKey(p.r2_key)]));
@@ -782,10 +894,16 @@ export async function updateReview(
   return r.place_id;
 }
 
-export async function deleteReview(env: Env, user: User, id: string) {
+/** Your own review, or (admins) a virtual account's: returns the account it belongs to. */
+function reviewAuthor(owner: number, user: User, admin: boolean, denied: string) {
+  if (owner === user.id || (admin && owner < 0)) return owner;
+  throw new HttpError(403, denied);
+}
+
+export async function deleteReview(env: Env, user: User, id: string, admin = false) {
   const r = await env.DB.prepare("SELECT user_id, place_id FROM reviews WHERE id = ?1").bind(id).first<{ user_id: number; place_id: string }>();
   if (!r) throw new HttpError(404, "点评不存在");
-  if (r.user_id !== user.id) throw new HttpError(403, "只能删除自己的点评");
+  reviewAuthor(r.user_id, user, admin, "只能删除自己的点评");
   const { results } = await env.DB.prepare("SELECT r2_key FROM photos WHERE review_id = ?1").bind(id).all<{ r2_key: string }>();
   await env.DB.batch([
     env.DB.prepare("DELETE FROM photos WHERE review_id = ?1").bind(id),
@@ -820,6 +938,7 @@ export async function deletePlace(env: Env, user: User, id: string, admin = fals
     env.DB.prepare("DELETE FROM photos WHERE review_id IN (SELECT id FROM reviews WHERE place_id = ?1)").bind(id),
     env.DB.prepare("DELETE FROM reviews WHERE place_id = ?1").bind(id),
     env.DB.prepare("DELETE FROM wants WHERE place_id = ?1").bind(id),
+    env.DB.prepare("DELETE FROM listings WHERE place_id = ?1").bind(id),
     env.DB.prepare("DELETE FROM places WHERE id = ?1").bind(id),
   ]);
   for (let i = 0; i < results.length; i += 500) await env.PHOTOS.delete(results.slice(i, i + 500).flatMap((p) => [p.r2_key, altKey(p.r2_key)]));
