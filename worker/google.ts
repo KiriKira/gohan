@@ -12,8 +12,9 @@ import { HttpError } from "./util";
  *   3. pauses a key that answers 429/403, until the end of the Pacific day when Google says the
  *      daily quota is gone (or the key is refused), otherwise for 10 minutes.
  *
- * GOOGLE_DAILY_BUDGET is per key (default 90, under the Demo key's 100). With a fallback key the
- * site may use budget × 2 a day; set it to half if both keys share one Google Cloud project.
+ * GOOGLE_DAILY_BUDGET is per key, as a comma list in key order: "90,200" lets the primary key take
+ * 90 calls a day (under a Demo key's 100) and the fallback 200 (a billed key, as a cost guard).
+ * A key with no number of its own takes the last one given; empty = 90 for every key.
  * The website, MCP and API tokens share the whole day's total (the primary key first, then the
  * fallback); only the cron is held to 30 % of it. Token users who are not admins are also held
  * to a number of real Google calls a day each (TOKEN_DAILY_QUOTA's 4th number, default 60),
@@ -57,10 +58,18 @@ const CRON_SHARE = 0.3;
 const DEFAULT_USER_LIMIT = 60;
 const SHORT_PAUSE_MS = 10 * 60_000;
 
-export function budgetPerKey(env: Env): number {
-  const n = Number(env.GOOGLE_DAILY_BUDGET);
-  return Number.isFinite(n) && n > 0 ? Math.floor(n) : DEFAULT_BUDGET;
+/** Each key's calls a day, in googleKeys() order (GOOGLE_DAILY_BUDGET, e.g. "90,200"). */
+export function budgets(env: Env, nKeys: number): number[] {
+  const given = (env.GOOGLE_DAILY_BUDGET ?? "")
+    .split(",")
+    .map((s) => (s.trim() ? Number(s) : NaN))
+    .map((n) => (Number.isFinite(n) && n >= 0 ? Math.floor(n) : null));
+  const out: number[] = [];
+  for (let i = 0; i < nKeys; i++) out.push(given[i] ?? (i > 0 ? out[i - 1] : DEFAULT_BUDGET));
+  return out;
 }
+
+const sum = (ns: number[]) => ns.reduce((a, b) => a + b, 0);
 
 /** Google calls a day for one token user who is not an admin (null = no personal limit). */
 export function userGoogleLimit(env: Env, admin: boolean): number | null {
@@ -147,14 +156,14 @@ export async function gate(env: Env, nKeys: number): Promise<number[]> {
     console.warn("google budget unavailable", e);
     return [...Array(nKeys).keys()];
   }
-  const per = budgetPerKey(env);
-  const cap = per * nKeys;
+  const per = budgets(env, nKeys);
+  const cap = sum(per);
   const src = currentSource();
   if (st.total >= cap) throw new GoogleBudgetError(MSG_GOOGLE_DAY);
   if (src === "cron" && (st.bySrc.cron ?? 0) >= Math.floor(cap * CRON_SHARE)) throw new GoogleBudgetError(MSG_GOOGLE_CRON);
   const limit = token ? userGoogleLimit(env, !!ctx.admin) : null;
   if (limit !== null && st.mine >= limit) throw new GoogleBudgetError(MSG_GOOGLE_USER.replace("{n}", String(limit)));
-  const usable = [...Array(nKeys).keys()].filter((i) => !st.paused[i] && st.byKey[i] < per);
+  const usable = [...Array(nKeys).keys()].filter((i) => !st.paused[i] && st.byKey[i] < per[i]);
   if (!usable.length) throw new GoogleBudgetError(st.paused.includes("short") ? MSG_GOOGLE_PAUSED : MSG_GOOGLE_DAY);
   return usable;
 }
@@ -203,6 +212,15 @@ export async function pauseKey(env: Env, keyIdx: number, wholeDay: boolean) {
   }
 }
 
+/** A key answered again (the admin's key test): stop skipping it. */
+export async function unpauseKey(env: Env, keyIdx: number) {
+  try {
+    await env.DB.prepare("DELETE FROM settings WHERE key = ?1").bind(`google_pause_${keyIdx}`).run();
+  } catch (e) {
+    console.warn("google pause not cleared", e);
+  }
+}
+
 /** Is a 429/403 answer about the daily quota (or a refused key), rather than a short burst limit? */
 export function isDailyRefusal(status: number, body: string) {
   return status === 403 || /per\s*day|daily/i.test(body);
@@ -217,12 +235,12 @@ export async function googleUsageReport(env: Env, nKeys: number) {
       .all<{ day: string; src: Source; op: string; key_idx: number; calls: number; errors: number }>(),
     loadState(env, nKeys),
   ]);
-  const per = budgetPerKey(env);
-  const cap = per * nKeys;
+  const per = budgets(env, nKeys);
+  const cap = sum(per);
   return {
     day: st.day,
     keys: nKeys,
-    budget_per_key: per,
+    budgets: per,
     capacity: cap,
     shares: { cron: Math.floor(cap * CRON_SHARE) },
     today: { total: st.total, by_key: st.byKey, by_src: st.bySrc, paused: st.paused },
@@ -233,7 +251,7 @@ export async function googleUsageReport(env: Env, nKeys: number) {
 /** A token user's Google calls today (Pacific day) against their limit and what the site has left. */
 export async function googleUsageFor(env: Env, nKeys: number, userId: number, admin: boolean) {
   const st = await loadState(env, nKeys, userId);
-  const siteLeft = Math.max(0, budgetPerKey(env) * nKeys - st.total);
+  const siteLeft = Math.max(0, sum(budgets(env, nKeys)) - st.total);
   const limit = userGoogleLimit(env, admin);
   const day = st.day;
   return {

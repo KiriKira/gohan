@@ -5,7 +5,7 @@ import { decide, evaluateAccess, isOpenMode, listMembers, loadAccessRow, submitR
 import { telegramWebhook } from "./webhook";
 import { getViewMode, requireViewer, setViewMode } from "./settings";
 import { mcpHandler } from "./mcp";
-import { googleKeys, googleSearch, resolveLinks } from "./links";
+import { googleKeys, googleSearch, resolveLinks, testGoogleKeys } from "./links";
 import {
   createPlace,
   createReview,
@@ -173,6 +173,8 @@ api.put("/admin/settings", requireAdmin, async (c) => {
 });
 
 api.get("/admin/google", requireAdmin, async (c) => c.json(await googleUsageReport(c.env, googleKeys(c.env).length)));
+
+api.post("/admin/google/test", requireAdmin, async (c) => c.json({ results: await testGoogleKeys(c.env) }));
 
 api.get("/admin/members", requireAdmin, async (c) => c.json({ members: await listMembers(c.env) }));
 

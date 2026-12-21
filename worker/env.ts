@@ -9,7 +9,7 @@ export interface Env {
   GOOGLE_MAPS_API_KEY?: string;
   /** Second Places API key, used when the first is rate-limited or out of quota */
   GOOGLE_MAPS_API_KEY_FALLBACK?: string;
-  /** Places API calls allowed per key per Pacific-time day (default 90); see google.ts */
+  /** Places API calls allowed per Pacific-time day, per key in key order, e.g. "90,200" (default 90); see google.ts */
   GOOGLE_DAILY_BUDGET?: string;
   /** Bot token from BotFather: used for the group check and approval messages */
   TELEGRAM_BOT_TOKEN?: string;

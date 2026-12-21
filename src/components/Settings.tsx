@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, timeAgo, type Access, type GoogleUsage as GoogleUsageData, type Usage, type User } from "../api";
+import { api, timeAgo, type Access, type GoogleKeyTest, type GoogleUsage as GoogleUsageData, type Usage, type User } from "../api";
 import { navigate } from "../router";
 import { Avatar } from "./Ratings";
 import { AccessBadge, Members, PendingNotice, SiteSettings } from "./Access";
@@ -56,9 +56,21 @@ export function Settings({ me, access, note, onRefresh, onLogout, toast }: Props
 /** Admin: today's Google Places calls against the budget, by entry point and key; the last 7 days. */
 function GoogleUsage() {
   const [u, setU] = useState<GoogleUsageData | null>(null);
+  const [tests, setTests] = useState<GoogleKeyTest[] | "busy" | string | null>(null);
   useEffect(() => {
     api.googleUsage().then(setU, () => {});
   }, []);
+  const test = () => {
+    setTests("busy");
+    api.testGoogleKeys().then(
+      (r) => {
+        setTests(r.results);
+        api.googleUsage().then(setU, () => {});
+      },
+      (e) => setTests(e instanceof Error ? e.message : t("测试失败")),
+    );
+  };
+  const keyName = (i: number) => (i === 0 ? t("主 key") : t("备用 key"));
   if (!u || !u.keys) return null;
   const src = u.today.by_src;
   const bars: [string, number, number][] = [
@@ -69,10 +81,10 @@ function GoogleUsage() {
     ...u.today.by_key.map(
       (n, i) =>
         [
-          (i === 0 ? t("主 key") : t("备用 key")) +
+          keyName(i) +
             (u.today.paused[i] === "day" ? t("（今天已停用）") : u.today.paused[i] === "short" ? t("（限流暂停中）") : ""),
           n,
-          u.budget_per_key,
+          u.budgets[i] ?? 0,
         ] as [string, number, number],
     ),
   ];
@@ -88,7 +100,7 @@ function GoogleUsage() {
     <section>
       <h3>{t("Google 查询额度")}</h3>
       <p className="muted small">
-        {t("按 Google 的太平洋时间计，北京时间约 16:00 / 日本时间约 17:00 重置；每个 key 每天最多 {n} 次。", { n: u.budget_per_key })}
+        {t("按 Google 的太平洋时间计，北京时间约 16:00 / 日本时间约 17:00 重置；主 key 用完再用备用 key。")}
       </p>
       <div className="usage">
         <div className="usage-grid">
@@ -112,6 +124,24 @@ function GoogleUsage() {
               <b>{day}</b> {d.total}
               {d.errors ? ` (${t("失败 {n}", { n: d.errors })})` : ""} ·{" "}
               {[...d.ops].map(([op, n]) => `${op} ${n}`).join(" · ")}
+            </div>
+          ))}
+        </div>
+      )}
+      <p>
+        <button className="btn ghost" onClick={test} disabled={tests === "busy"}>
+          {tests === "busy" ? t("测试中…") : t("测试 key")}
+        </button>
+      </p>
+      {typeof tests === "string" && tests !== "busy" && <p className="small">{tests}</p>}
+      {Array.isArray(tests) && (
+        <div className="small">
+          {tests.map((r) => (
+            <div key={r.key}>
+              <b>{keyName(r.key)}</b>{" "}
+              {r.ok ? t("正常") : `${r.status || ""} ${r.reason ?? ""}`.trim()}
+              <span className="muted">{t("（{ms} ms）", { ms: r.ms })}</span>
+              {!r.ok && r.message && <div className="muted">{r.message}</div>}
             </div>
           ))}
         </div>

@@ -62,11 +62,12 @@
     "TOKEN_DAILY_QUOTA": "",
     // Whole site, all tokens together: "calls" per day. Empty = default 20000.
     "TOKEN_GLOBAL_QUOTA": "",
-    // Google Places API calls allowed per key per day (Pacific time, like Google's own quota).
-    // Empty = 90, under a Demo key's 100. With GOOGLE_MAPS_API_KEY_FALLBACK the site may use twice
-    // this; set it to half if both keys belong to the same Google Cloud project. The website, MCP and
-    // API tokens share the day's total; the cron gets at most 30 % of it.
-    "GOOGLE_DAILY_BUDGET": ""
+    // Google Places API calls allowed per day (Pacific time, like Google's own quota), per key in
+    // key order: GOOGLE_MAPS_API_KEY, then GOOGLE_MAPS_API_KEY_FALLBACK. "90,200": the main key is a
+    // Demo key (100 a day), the fallback a billed key held to 200 a day as a cost guard. A key with
+    // no number takes the last one; empty = 90 each. The website, MCP and API tokens share the
+    // day's total (the main key first); the cron gets at most 30 % of it.
+    "GOOGLE_DAILY_BUDGET": "90,200"
   },
   // Burst limits per user (and per IP for unauthenticated MCP calls). Counted per Cloudflare
   // location, so they are approximate. namespace_id must be unique within your account.
@@ -78,6 +79,6 @@
   //   TELEGRAM_CLIENT_SECRET   – from BotFather › Bot Settings › Web Login
   //   TELEGRAM_BOT_TOKEN       – the bot's token, for the group check & approval messages
   //   GOOGLE_MAPS_API_KEY      – Places API (New) key, for Google ratings & search
-  //   GOOGLE_MAPS_API_KEY_FALLBACK – optional second key, tried when the first is rate-limited (429/403);
+  //   GOOGLE_MAPS_API_KEY_FALLBACK – optional second key, used once the first is used up or refused (429/403);
   //                                a refused key is paused (10 min, or the rest of the day for daily quota)
 }
