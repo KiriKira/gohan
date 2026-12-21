@@ -62,7 +62,8 @@ function GoogleUsage() {
   const keyName = (i: number) => (i === 0 ? t("主 key") : t("备用 key"));
   if (!u || !u.keys) return null;
   const src = u.today.by_src;
-  const bars: [string, number, number][] = [
+  // [label, used, max (null: no limit)]
+  const bars: [string, number, number | null][] = [
     [t("今天合计"), u.today.total, u.capacity],
     [t("网页"), src.web ?? 0, u.capacity],
     ["MCP / API", (src.mcp ?? 0) + (src.api ?? 0), u.capacity],
@@ -73,8 +74,11 @@ function GoogleUsage() {
           keyName(i) +
             (u.today.paused[i] === "day" ? t("（今天已停用）") : u.today.paused[i] === "short" ? t("（限流暂停中）") : ""),
           n,
-          u.budgets[i] ?? 0,
-        ] as [string, number, number],
+          u.budgets[i] ?? null,
+        ] as [string, number, number | null],
+    ),
+    ...u.monthly.map(
+      (m) => [`${keyName(m.key)} · ${t("本月")} ${m.op}`, m.used, m.limit] as [string, number, number | null],
     ),
   ];
   const days = new Map<string, { total: number; errors: number; ops: Map<string, number> }>();
@@ -89,18 +93,18 @@ function GoogleUsage() {
     <section>
       <h3>{t("Google 查询额度")}</h3>
       <p className="muted small">
-        {t("按 Google 的太平洋时间计，北京时间约 16:00 / 日本时间约 17:00 重置；主 key 用完再用备用 key。")}
+        {t("按 Google 的太平洋时间计，每天在北京时间约 16:00 / 日本时间约 17:00 重置，每月的额度在每月 1 日重置；主 key 用完再用备用 key。")}
       </p>
       <div className="usage">
         <div className="usage-grid">
           {bars.map(([label, n, max]) => (
             <div key={label} className="usage-item">
               <div className="usage-bar">
-                <span style={{ width: `${Math.min(100, (n / Math.max(1, max)) * 100)}%` }} />
+                <span style={{ width: max === null ? 0 : `${Math.min(100, (n / Math.max(1, max)) * 100)}%` }} />
               </div>
               <div className="small">
                 {label} <b>{n}</b>
-                <span className="muted"> / {max}</span>
+                <span className="muted"> / {max ?? t("不限")}</span>
               </div>
             </div>
           ))}
@@ -184,11 +188,15 @@ function McpTokens({ toast }: { toast(m: string): void }) {
                 <div className="usage-grid">
                   <div className="usage-item">
                     <div className="usage-bar">
-                      <span style={{ width: `${Math.min(100, (usage.google.used / Math.max(1, usage.google.used + usage.google.left)) * 100)}%` }} />
+                      <span
+                        style={{
+                          width: usage.google.left === null ? 0 : `${Math.min(100, (usage.google.used / Math.max(1, usage.google.used + usage.google.left)) * 100)}%`,
+                        }}
+                      />
                     </div>
                     <div className="small">
                       {t("已用")} <b>{usage.google.used}</b>
-                      <span className="muted"> · {t("还能用 {n} 次", { n: usage.google.left })}</span>
+                      {usage.google.left !== null && <span className="muted"> · {t("还能用 {n} 次", { n: usage.google.left })}</span>}
                     </div>
                   </div>
                 </div>

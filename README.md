@@ -7,7 +7,7 @@
 - **打开就是地图**：店铺按大家的评价着色（🔥必吃 / 👌可吃 / 🍙果腹 / 💩拉完了）
 - **搜索 + 筛选**：输入店名 / 地区 / 类型（简体中文也能搜，例如「关西」「拉面」「东京」）；或用 📍地区 逐级下钻（関東 → 東京都 → 渋谷区，每层都能停下），每次选择后地图平滑缩放到筛选结果；🍽️类型 按食べログ 的分类（ラーメン → つけ麺…）
 - **🎲 随便**：搜索框最右边的骰子，在当前筛选结果里按评价加权随机挑一家（必吃概率最高，拉完了不会被抽到）
-- **加店**：贴 Google Maps / 食べログ 链接自动识别店名、位置，并抓取 **Google 评分** 和 **食べログ 评分**（存进数据库，后台定期刷新，打开页面不会触发抓取）；只贴一个链接也行，另一边会按店名和位置自动匹配（连锁店分不清哪家分店时让你选）；也可以用 Google 搜索或在地图上手动选点
+- **加店**：贴 Google Maps / 食べログ 链接自动识别店名、位置，并抓取 **Google 评分** 和 **食べログ 评分**（存进数据库，后台定期刷新，打开页面不会触发抓取）；只贴一个链接也行，另一边会按店名和位置自动匹配（连锁店分不清哪家分店时让你选）；也可以用 Google 搜索或在地图上手动选点。有食べログ 链接时类型用食べログ 的（ラーメン、つけ麺），没有才用 Google 的店铺类型（ラーメン屋）；后台刷新食べログ 评分时也会补上 / 改成食べログ 的类型，只有手动改过的类型保持不动
 - **🤤 想吃**：还没吃过的店先加到地图，在店铺页点 🤤 收藏。筛选栏右边的 🤤（灰色是关，彩色是开；加过想吃之后才出现）只看自己的想吃清单（地图上这些店的图钉是粉色边），🎲 也能只在想吃里抽；店铺页能看到还有谁想吃。吃过之后写点评，会自动从想吃里移除
 - **小众点评 / 网上的清单**：默认只显示群友自己吃过、想吃的店（小众点评）。管理员可以通过 MCP 建「虚拟账号」（名字、头像、简介、链接），比如某个 UP 主，再以它的身份收录店、写点评，把网上看到的店单记下来却不混进群友的榜；列表右上角的「🍚 小众点评 · N 家」可以切换到某个虚拟账号的清单或「全部」。群友去吃过并点评（或 🤤 想吃）后，这家店也会出现在小众点评里；虚拟账号的评价不计入群友的评价，也不推送到 TG 群
 - **管理员**：`ADMIN_TELEGRAM_IDS` 里的人是站长，始终是管理员，并且只有站长能通过 MCP 的 `set_admin` 授予或撤销别人的管理员（TG 群管不再自动成为管理员）
@@ -99,7 +99,11 @@ npx wrangler login
    - 在 Google Cloud 启用 **Places API (New)**，建一个只允许 Places API 的 key。
    - `npx wrangler secret put GOOGLE_MAPS_API_KEY`
    - 可选：`npx wrangler secret put GOOGLE_MAPS_API_KEY_FALLBACK` 放第二个 key。第一个 key 被限流或额度用完（429/403）时自动换用第二个；被拒的 key 暂停 10 分钟，Google 说是每日额度用完（或 key 被拒，403）时停到太平洋时间当天结束。
-   - 每日预算：`GOOGLE_DAILY_BUDGET`，每个太平洋日、按 key 的顺序用逗号分开，比如 `90,200`：主 key 是 Demo Key（每天 100 次）就给 90，备用 key 是绑了结算的正式 key 就给 200 封顶防超支。没写的 key 沿用最后一个数，留空 = 每个 key 90。两个 key 在同一个 Google Cloud 项目里时要合起来算。网页、MCP、API 令牌共用当天总额（先用主 key，用完换备用 key），只有 Cron 最多用 30 %；非管理员的令牌每人每天最多 60 次真实的 Google 调用（`TOKEN_DAILY_QUOTA` 第 4 个数），管理员不设个人上限。管理员在 设置 › Google 查询额度 里能看到当天和最近 7 天按入口（网页 / MCP / API / Cron）、接口和 SKU（`details.enterprise`、`searchText.pro` …）、key 分开的调用数；每次调用在 Workers 日志里还有一行 `places call`。
+   - 预算按 key 分开设，顺序是 `GOOGLE_MAPS_API_KEY`、`GOOGLE_MAPS_API_KEY_FALLBACK`，都按 Google 的太平洋时间计：
+     - `GOOGLE_DAILY_BUDGET`：每天的次数，逗号分开，数字或 `none`（不限）。没写的 key 沿用最后一个数，留空 = 每个 key 90（Demo Key 每天 100 次）。
+     - `GOOGLE_MONTHLY_BUDGET`：每月每个 SKU 的次数，key 之间用 `;` 分开。`enterprise=1000 pro=5000` 表示每个 Enterprise SKU（`details.enterprise`、`searchText.enterprise`）每月各 1000 次、每个 Pro SKU 各 5000 次，正好是绑了结算的正式 key 每月的免费额度；也可以单独写 `details.enterprise=500`。`none` 或没写 = 不按月限制。
+     - 例：主 key 是 Demo Key、备用 key 是正式 key，只想用免费额度：`GOOGLE_DAILY_BUDGET="90,none"`、`GOOGLE_MONTHLY_BUDGET="none; enterprise=1000 pro=5000"`（本仓库 `wrangler.jsonc` 就是这样，按你自己的 key 改）。只有一个正式 key：`GOOGLE_DAILY_BUDGET="none"`、`GOOGLE_MONTHLY_BUDGET="enterprise=1000 pro=5000"`。两个 Demo Key：留空。
+     - Google 的免费额度按结算账号算，同一个结算账号下的其他项目也会用掉它；计数按 key 的位置，月中换了 key 也接着算。网页、MCP、API 令牌共用这些额度（先用主 key，用完换备用 key），Cron 最多用每日预算合计的 30 %（不限每天次数的 key 不算在内）；非管理员的令牌每人每天最多 60 次真实的 Google 调用（`TOKEN_DAILY_QUOTA` 第 4 个数），管理员不设个人上限。管理员在 设置 › Google 查询额度 里能看到每个 key 当天和本月各 SKU 的用量，以及最近 7 天按入口（网页 / MCP / API / Cron）、接口和 SKU（`details.enterprise`、`searchText.pro` …）、key 分开的调用数；每次调用在 Workers 日志里还有一行 `places call`。
    - 没有 key 也能用：仍会从链接里解析店名和坐标，只是没有 Google 评分和搜索。
 
 4. **上线**

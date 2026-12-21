@@ -62,12 +62,18 @@
     "TOKEN_DAILY_QUOTA": "",
     // Whole site, all tokens together: "calls" per day. Empty = default 20000.
     "TOKEN_GLOBAL_QUOTA": "",
-    // Google Places API calls allowed per day (Pacific time, like Google's own quota), per key in
-    // key order: GOOGLE_MAPS_API_KEY, then GOOGLE_MAPS_API_KEY_FALLBACK. "90,200": the main key is a
-    // Demo key (100 a day), the fallback a billed key held to 200 a day as a cost guard. A key with
-    // no number takes the last one; empty = 90 each. The website, MCP and API tokens share the
-    // day's total (the main key first); the cron gets at most 30 % of it.
-    "GOOGLE_DAILY_BUDGET": "90,200"
+    // Google Places API budgets per key, in key order (GOOGLE_MAPS_API_KEY, then
+    // GOOGLE_MAPS_API_KEY_FALLBACK), counted on Google's Pacific-time days and months. See README.
+    // Daily, comma-separated: a number or "none"; a key without an entry takes the last one;
+    // empty = 90 for every key (under a Demo key's 100 a day).
+    // Monthly per SKU, keys separated by ";": "enterprise=1000 pro=5000" gives each Enterprise SKU
+    // (details / searchText) 1,000 calls a month and each Pro SKU 5,000 (Google's free usage for a
+    // billed key); "none" or no entry = no monthly limit.
+    // Here: the main key is a Demo key (90 a day); the fallback is a billed key kept within
+    // Google's monthly free usage. The website, MCP and API tokens share what the keys allow (the
+    // main key first); the cron gets at most 30 % of the daily budgets.
+    "GOOGLE_DAILY_BUDGET": "90,none",
+    "GOOGLE_MONTHLY_BUDGET": "none; enterprise=1000 pro=5000"
   },
   // Burst limits per user (and per IP for unauthenticated MCP calls). Counted per Cloudflare
   // location, so they are approximate. namespace_id must be unique within your account.
