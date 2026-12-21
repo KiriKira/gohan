@@ -380,7 +380,7 @@ function Drill({
           </span>
         ))}
       </nav>
-      <div className={`drill-grid ${direction} ${leaf ? "leaf" : ""}`} key={depthKey}>
+      <div className={`drill-grid dir-${direction} ${leaf ? "leaf" : ""}`} key={depthKey}>
         {nodes.length === 0 && <span className="muted small">{t("这一层还没有店")}</span>}
         {nodes.map((n, i) => (
           <button
