@@ -349,6 +349,8 @@ export async function createPlace(env: Env, user: User, input: PlaceInput) {
 
   const dup = await findDuplicate(env, { google_place_id: info.google_place_id, tabelog_url: info.tabelog_url, name, lat, lng });
   if (dup) {
+    // Only a link the caller gave, not a Tabelog page matched by name
+    if (tabelog_url) await attachTabelog(env, dup, info);
     if (input.want === true && !virtual(user)) await setWant(env, user, dup, true);
     if (virtual(user)) await addListing(env, user.id, dup);
     return { place: await getPlace(env, dup), created: false, warnings: info.warnings };
@@ -389,7 +391,7 @@ export async function createPlace(env: Env, user: User, input: PlaceInput) {
       info.tabelog_url ?? null,
       info.tabelog_rating ?? null,
       info.tabelog_count ?? null,
-      hasRatings ? now() : null,
+      hasRatings && !tabelogPending(info) ? now() : null,
       user.id,
       prefecture ?? null,
       info.tabelog_image ?? null,
@@ -404,13 +406,53 @@ export async function createPlace(env: Env, user: User, input: PlaceInput) {
 }
 
 /**
- * The genre to save and where it came from. The website sends back whatever the preview showed:
- * that is not the person's own choice, so the links' genre (Tabelog's first) still wins over it.
+ * The genre to save and where it came from. A Tabelog page's genre wins, as its ratings do. A
+ * genre given when adding (the website sends back what the preview showed, an agent guesses
+ * one) only stands in until a Tabelog page is read, now or when a link is attached later; only
+ * a genre changed by editing the place is kept ("user").
  */
 function pickGenre(given: string | undefined, info: LinkInfo): { genre: string | null; src: string | null } {
-  if (given && given !== info.genre && given !== info.google_genre) return { genre: given, src: "user" };
-  if (info.genre) return { genre: info.genre, src: info.genre_src ?? null };
-  return { genre: given ?? null, src: given ? "user" : null };
+  if (info.genre_src === "tabelog") return { genre: info.genre!, src: "tabelog" };
+  if (given) return { genre: given, src: given === info.google_genre ? "google" : null };
+  return { genre: info.genre ?? null, src: info.genre_src ?? null };
+}
+
+/** A Tabelog page whose rating could not be read yet: leave the place due for the cron (hourly). */
+const tabelogPending = (info: LinkInfo) => !!info.tabelog_url && info.tabelog_rating === undefined;
+
+/**
+ * Adding a place that is already on the list, with a Tabelog link it lacks: attach the link
+ * (ratings, photo and genre with it) rather than drop it.
+ */
+async function attachTabelog(env: Env, id: string, info: LinkInfo) {
+  const cur = await env.DB.prepare("SELECT tabelog_url, genre_src FROM places WHERE id = ?1")
+    .bind(id)
+    .first<{ tabelog_url: string | null; genre_src: string | null }>();
+  if (!cur || cur.tabelog_url || !info.tabelog_url) return;
+  const genre = info.genre_src === "tabelog" && cur.genre_src !== "user";
+  try {
+    await env.DB.prepare(
+      `UPDATE places SET tabelog_url = ?1, tabelog_rating = ?2, tabelog_count = ?3, tabelog_image = COALESCE(?4, tabelog_image),
+         ratings_updated_at = ?5, genre = CASE WHEN ?6 THEN ?7 ELSE genre END, genre_src = CASE WHEN ?6 THEN 'tabelog' ELSE genre_src END,
+         updated_at = unixepoch()
+       WHERE id = ?8 AND tabelog_url IS NULL`,
+    )
+      .bind(
+        info.tabelog_url,
+        info.tabelog_rating ?? null,
+        info.tabelog_count ?? null,
+        info.tabelog_image ?? null,
+        tabelogPending(info) ? null : now(),
+        genre ? 1 : 0,
+        info.genre ?? null,
+        id,
+      )
+      .run();
+    await touch(env);
+  } catch (e) {
+    // The page already belongs to another entry (UNIQUE): leave both as they are
+    console.warn("tabelog not attached", id, e);
+  }
 }
 
 export function canEditPlace(place: { created_by: number | null }, user: User, admin: boolean) {
@@ -504,7 +546,8 @@ export async function updatePlace(env: Env, user: User, id: string, input: Place
         set("genre_src", "tabelog");
       }
     }
-    set("ratings_updated_at", now());
+    // A new Tabelog page that could not be read yet stays due: the cron fetches it within the hour
+    set("ratings_updated_at", t && t !== cur.tabelog_url && tabelogPending(info) ? null : now());
   }
   if (sets.length) {
     set("updated_at", now());

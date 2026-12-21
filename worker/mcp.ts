@@ -142,7 +142,7 @@ const TOOLS = [
   {
     name: "add_place",
     description:
-      "Add a restaurant. Prefer giving google_maps_url and/or tabelog_url: name, location and public ratings are filled in automatically, and one link is enough (the other site is looked up by name and location). Without links, name + lat + lng are required. Returns the existing place if it's already on the list. " +
+      "Add a restaurant. Prefer giving google_maps_url and/or tabelog_url: name, location, genre and public ratings are filled in automatically, and one link is enough (the other site is looked up by name and location). Without links, name + lat + lng are required. Returns the existing place if it's already on the list (a tabelog_url it lacks is attached to it). " +
       "For a place the user hasn't eaten at yet and wants to try, pass want: true (saves it to their 想吃 list, also when it was already on the map) and don't add a review.",
     inputSchema: {
       type: "object",
@@ -156,7 +156,10 @@ const TOOLS = [
         address: { type: "string" },
         prefecture: { type: "string", description: "e.g. 東京都 — detected automatically if omitted" },
         area: { type: "string", description: "Municipality, e.g. 渋谷区, 京都市 — detected automatically if omitted" },
-        genre: { type: "string", description: "Tabelog-style genre, e.g. ラーメン, 焼肉, 寿司" },
+        genre: {
+          type: "string",
+          description: "Tabelog-style genre, e.g. ラーメン, 焼肉, 寿司. Not needed with a Tabelog link: Tabelog's own genre is used (and filled in with the ratings if the page can't be read right away).",
+        },
         want: { type: "boolean", description: "Also save it to your 想吃 (want to eat) list" },
         as: {
           type: "integer",
@@ -179,7 +182,7 @@ const TOOLS = [
   {
     name: "update_place",
     description:
-      "Fix details of a place or attach a Google Maps / Tabelog link to it (ratings refresh automatically). Only the person who added the place (see can_edit in get_place) and admins can do this.",
+      "Fix details of a place or attach a Google Maps / Tabelog link to it (ratings refresh automatically; a Tabelog link also brings Tabelog's genre unless the genre was set by hand). A genre given here is kept from then on. Only the person who added the place (see can_edit in get_place) and admins can do this.",
     inputSchema: {
       type: "object",
       properties: {
