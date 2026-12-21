@@ -656,8 +656,10 @@ async function dropTakenGoogle(env: Env, id: string, r: { google_place_id?: stri
 
 /**
  * Cron: places with a Google link but no place id (pasted ?cid= / search links, or Google was
- * rate-limited / out of budget when they were added). Google calls only, no Browser Run; a
- * failed one is retried after a week. Stops at the cron's share of the Google budget.
+ * rate-limited / out of budget when they were added). Google calls only, no Browser Run; one
+ * Google did not find is retried after a week. Stops at the cron's share of the Google budget,
+ * or at a call that failed, leaving the rest due for the next run. Kept small per run: the
+ * run's subrequests are shared with the other cron jobs.
  */
 export async function backfillGooglePlaceIds(env: Env, batch = 20) {
   if (!googleKeys(env).length) return;
@@ -675,8 +677,10 @@ export async function backfillGooglePlaceIds(env: Env, batch = 20) {
     try {
       r = await reresolveGoogle(env, p);
     } catch (e) {
-      if (e instanceof GoogleBudgetError) break; // not checked: try again in a later run
-      throw e;
+      // Out of budget or a failed call: not checked, the next run tries again (and the rest of
+      // this run would most likely fail the same way)
+      if (!(e instanceof GoogleBudgetError)) console.warn("google backfill stopped", p.id, String(e));
+      break;
     }
     tried++;
     await dropTakenGoogle(env, p.id, r);

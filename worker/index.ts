@@ -393,7 +393,7 @@ export default {
           await feedCron(env, await backfillAlts(env, BROWSER_CRON_MS));
         }),
         backfillAreas(env, 3),
-        backfillGooglePlaceIds(env, 60),
+        backfillGooglePlaceIds(env, 12),
         cleanup(env),
       ])).catch((e) => console.error("cron", e)),
     );
