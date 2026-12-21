@@ -67,7 +67,7 @@ function GoogleUsage() {
     [t("今天合计"), u.today.total, u.capacity],
     [t("网页"), src.web ?? 0, u.capacity],
     ["MCP / API", (src.mcp ?? 0) + (src.api ?? 0), u.capacity],
-    [t("后台任务"), src.cron ?? 0, u.shares.cron],
+    [t("后台任务（有每日上限的 key）"), u.shares.cron_used ?? src.cron ?? 0, u.shares.cron],
     ...u.today.by_key.map(
       (n, i) =>
         [

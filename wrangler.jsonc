@@ -71,7 +71,8 @@
     // billed key); "none" or no entry = no monthly limit.
     // Here: the main key is a Demo key (90 a day); the fallback is a billed key kept within
     // Google's monthly free usage. The website, MCP and API tokens share what the keys allow (the
-    // main key first); the cron gets at most 30 % of the daily budgets.
+    // main key first); the cron gets at most 30 % of the keys with a daily budget, and may use
+    // keys without one (within their monthly budget) freely.
     "GOOGLE_DAILY_BUDGET": "90,none",
     "GOOGLE_MONTHLY_BUDGET": "none; enterprise=1000 pro=5000"
   },

@@ -103,7 +103,7 @@ npx wrangler login
      - `GOOGLE_DAILY_BUDGET`：每天的次数，逗号分开，数字或 `none`（不限）。没写的 key 沿用最后一个数，留空 = 每个 key 90（Demo Key 每天 100 次）。
      - `GOOGLE_MONTHLY_BUDGET`：每月每个 SKU 的次数，key 之间用 `;` 分开。`enterprise=1000 pro=5000` 表示每个 Enterprise SKU（`details.enterprise`、`searchText.enterprise`）每月各 1000 次、每个 Pro SKU 各 5000 次，正好是绑了结算的正式 key 每月的免费额度；也可以单独写 `details.enterprise=500`。`none` 或没写 = 不按月限制。
      - 例：主 key 是 Demo Key、备用 key 是正式 key，只想用免费额度：`GOOGLE_DAILY_BUDGET="90,none"`、`GOOGLE_MONTHLY_BUDGET="none; enterprise=1000 pro=5000"`（本仓库 `wrangler.jsonc` 就是这样，按你自己的 key 改）。只有一个正式 key：`GOOGLE_DAILY_BUDGET="none"`、`GOOGLE_MONTHLY_BUDGET="enterprise=1000 pro=5000"`。两个 Demo Key：留空。
-     - Google 的免费额度按结算账号算，同一个结算账号下的其他项目也会用掉它；计数按 key 的位置，月中换了 key 也接着算。网页、MCP、API 令牌共用这些额度（先用主 key，用完换备用 key），Cron 最多用每日预算合计的 30 %（不限每天次数的 key 不算在内）；非管理员的令牌每人每天最多 60 次真实的 Google 调用（`TOKEN_DAILY_QUOTA` 第 4 个数），管理员不设个人上限。管理员在 设置 › Google 查询额度 里能看到每个 key 当天和本月各 SKU 的用量，以及最近 7 天按入口（网页 / MCP / API / Cron）、接口和 SKU（`details.enterprise`、`searchText.pro` …）、key 分开的调用数；每次调用在 Workers 日志里还有一行 `places call`。
+     - Google 的免费额度按结算账号算，同一个结算账号下的其他项目也会用掉它；计数按 key 的位置，月中换了 key 也接着算。网页、MCP、API 令牌共用这些额度（先用主 key，用完换备用 key），Cron 在有每日上限的 key 上最多用合计的 30 %（Demo Key 的当天额度要留给人用），没有每日上限的 key（在月度预算内）它可以随便用，免得免费额度白白浪费；非管理员的令牌每人每天最多 60 次真实的 Google 调用（`TOKEN_DAILY_QUOTA` 第 4 个数），管理员不设个人上限。管理员在 设置 › Google 查询额度 里能看到每个 key 当天和本月各 SKU 的用量，以及最近 7 天按入口（网页 / MCP / API / Cron）、接口和 SKU（`details.enterprise`、`searchText.pro` …）、key 分开的调用数；每次调用在 Workers 日志里还有一行 `places call`。
    - 没有 key 也能用：仍会从链接里解析店名和坐标，只是没有 Google 评分和搜索。
 
 4. **上线**

@@ -314,7 +314,7 @@ async function placesFetch(
     // 429 = rate limit / quota; 403 = quota exceeded, key disabled or restricted: try the other key
     if (res.status !== 429 && res.status !== 403) return res;
     const body = await res.text();
-    console.warn("places key", i, res.status, body.slice(0, 300));
+    console.warn("places key", i, res.status, body.slice(0, 1500));
     const wholeDay = isDailyRefusal(res.status, body);
     daily &&= wholeDay;
     await pauseKey(env, i, wholeDay);
