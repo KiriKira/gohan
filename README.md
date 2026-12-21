@@ -99,7 +99,7 @@ npx wrangler login
    - 在 Google Cloud 启用 **Places API (New)**，建一个只允许 Places API 的 key。
    - `npx wrangler secret put GOOGLE_MAPS_API_KEY`
    - 可选：`npx wrangler secret put GOOGLE_MAPS_API_KEY_FALLBACK` 放第二个 key。第一个 key 被限流或额度用完（429/403）时自动换用第二个；被拒的 key 暂停 10 分钟，Google 说是每日额度用完（或 key 被拒，403）时停到太平洋时间当天结束。
-   - 每日预算：`GOOGLE_DAILY_BUDGET`，每个太平洋日、按 key 的顺序用逗号分开，比如 `90,200`：主 key 是 Demo Key（每天 100 次）就给 90，备用 key 是绑了结算的正式 key 就给 200 封顶防超支。没写的 key 沿用最后一个数，留空 = 每个 key 90。两个 key 在同一个 Google Cloud 项目里时要合起来算。网页、MCP、API 令牌共用当天总额（先用主 key，用完换备用 key），只有 Cron 最多用 30 %；非管理员的令牌每人每天最多 60 次真实的 Google 调用（`TOKEN_DAILY_QUOTA` 第 4 个数），管理员不设个人上限。管理员在 设置 › Google 查询额度 里能看到当天和最近 7 天按入口（网页 / MCP / API / Cron）、接口和 SKU（`details.enterprise`、`searchText.pro` …）、key 分开的调用数；每次调用在 Workers 日志里还有一行 `places call`。那里的「测试 key」按钮给每个 key 发一次只取 ID 的请求（Google 不收费的 IDs Only SKU），直接显示 Google 的回应；测试通过的 key 会解除今天的暂停。
+   - 每日预算：`GOOGLE_DAILY_BUDGET`，每个太平洋日、按 key 的顺序用逗号分开，比如 `90,200`：主 key 是 Demo Key（每天 100 次）就给 90，备用 key 是绑了结算的正式 key 就给 200 封顶防超支。没写的 key 沿用最后一个数，留空 = 每个 key 90。两个 key 在同一个 Google Cloud 项目里时要合起来算。网页、MCP、API 令牌共用当天总额（先用主 key，用完换备用 key），只有 Cron 最多用 30 %；非管理员的令牌每人每天最多 60 次真实的 Google 调用（`TOKEN_DAILY_QUOTA` 第 4 个数），管理员不设个人上限。管理员在 设置 › Google 查询额度 里能看到当天和最近 7 天按入口（网页 / MCP / API / Cron）、接口和 SKU（`details.enterprise`、`searchText.pro` …）、key 分开的调用数；每次调用在 Workers 日志里还有一行 `places call`。
    - 没有 key 也能用：仍会从链接里解析店名和坐标，只是没有 Google 评分和搜索。
 
 4. **上线**

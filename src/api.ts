@@ -143,15 +143,6 @@ export interface Usage {
 }
 
 /** Admin: Google Places API calls per Pacific-time day (see worker/google.ts) */
-export interface GoogleKeyTest {
-  key: number;
-  status: number;
-  ok: boolean;
-  reason?: string;
-  message?: string;
-  ms: number;
-}
-
 export interface GoogleUsage {
   day: string;
   keys: number;
@@ -218,7 +209,6 @@ export const api = {
     req<{ view_mode: "public" | "members" }>("PUT", "/api/admin/settings", body),
   requestAccess: (note: string) => req("POST", "/api/access/request", { note }),
   googleUsage: () => req<GoogleUsage>("GET", "/api/admin/google"),
-  testGoogleKeys: () => req<{ results: GoogleKeyTest[] }>("POST", "/api/admin/google/test"),
   members: () => req<{ members: Member[] }>("GET", "/api/admin/members"),
   decide: (id: number, action: "approve" | "reject" | "revoke") =>
     req<{ members: Member[] }>("POST", `/api/admin/members/${id}`, { action }),

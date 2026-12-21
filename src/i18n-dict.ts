@@ -245,11 +245,6 @@ export const JA: Record<string, string> = {
   "Google 查询额度": "Google 検索枠",
   "按 Google 的太平洋时间计，北京时间约 16:00 / 日本时间约 17:00 重置；主 key 用完再用备用 key。":
     "Google の太平洋時間で集計し、日本時間 17:00 ごろにリセット。メインキーを使い切ったら予備キーを使います。",
-  "测试 key": "キーをテスト",
-  "测试中…": "テスト中…",
-  "正常": "正常",
-  "（{ms} ms）": "（{ms} ms）",
-  "测试失败": "テストに失敗しました",
   今天合计: "今日の合計",
   网页: "Web",
   后台任务: "バックグラウンド",
@@ -579,11 +574,6 @@ export const EN: Record<string, string> = {
   "Google 查询额度": "Google lookups",
   "按 Google 的太平洋时间计，北京时间约 16:00 / 日本时间约 17:00 重置；主 key 用完再用备用 key。":
     "Counted by Google's Pacific-time day, resetting around 17:00 Japan time; the fallback key is used once the main key is used up.",
-  "测试 key": "Test keys",
-  "测试中…": "Testing…",
-  "正常": "OK",
-  "（{ms} ms）": " ({ms} ms)",
-  "测试失败": "Test failed",
   今天合计: "Today in total",
   网页: "Website",
   后台任务: "Background jobs",

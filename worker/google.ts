@@ -212,15 +212,6 @@ export async function pauseKey(env: Env, keyIdx: number, wholeDay: boolean) {
   }
 }
 
-/** A key answered again (the admin's key test): stop skipping it. */
-export async function unpauseKey(env: Env, keyIdx: number) {
-  try {
-    await env.DB.prepare("DELETE FROM settings WHERE key = ?1").bind(`google_pause_${keyIdx}`).run();
-  } catch (e) {
-    console.warn("google pause not cleared", e);
-  }
-}
-
 /** Is a 429/403 answer about the daily quota (or a refused key), rather than a short burst limit? */
 export function isDailyRefusal(status: number, body: string) {
   return status === 403 || /per\s*day|daily/i.test(body);

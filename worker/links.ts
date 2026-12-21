@@ -1,6 +1,6 @@
 import type { Env } from "./env";
 import { normalizeCity, parseJpAddress } from "../shared/jp";
-import { GoogleBudgetError, MSG_GOOGLE_DAY, MSG_GOOGLE_PAUSED, gate, isDailyRefusal, pauseKey, recordCall, unpauseKey } from "./google";
+import { GoogleBudgetError, MSG_GOOGLE_DAY, MSG_GOOGLE_PAUSED, gate, isDailyRefusal, pauseKey, recordCall } from "./google";
 
 /*
  * Turns Google Maps / Tabelog links into place info + public ratings.
@@ -316,59 +316,6 @@ async function placesFetch(
     await pauseKey(env, i, wholeDay);
   }
   throw new GoogleBudgetError(daily ? MSG_GOOGLE_DAY : MSG_GOOGLE_PAUSED);
-}
-
-/** A place Google surely knows (Google's own example) when no place here has an id yet. */
-const SAMPLE_PLACE_ID = "ChIJj61dQgK6j4AR4GeTYWZsKWw";
-
-export interface KeyTest {
-  key: number;
-  status: number;
-  ok: boolean;
-  /** Google's own error reason / message (never the key) */
-  reason?: string;
-  message?: string;
-  ms: number;
-}
-
-/**
- * Admin: one Place Details call per key, asking for the id alone (the IDs-only SKU, which Google
- * does not bill), past the budget gate, so a key that is set up wrong shows its error. A key that
- * answers is no longer skipped for today.
- */
-export async function testGoogleKeys(env: Env): Promise<KeyTest[]> {
-  const keys = googleKeys(env);
-  const known = await env.DB.prepare("SELECT google_place_id AS id FROM places WHERE google_place_id IS NOT NULL LIMIT 1")
-    .first<{ id: string }>()
-    .catch(() => null);
-  const url = `https://places.googleapis.com/v1/places/${encodeURIComponent(known?.id ?? SAMPLE_PLACE_ID)}`;
-  const out: KeyTest[] = [];
-  for (const [i, key] of keys.entries()) {
-    const t0 = Date.now();
-    let res: Response;
-    try {
-      res = await fetch(url, { headers: { "X-Goog-Api-Key": key, "X-Goog-FieldMask": "id" } });
-    } catch (e) {
-      out.push({ key: i, status: 0, ok: false, message: String(e), ms: Date.now() - t0 });
-      continue;
-    }
-    const ms = Date.now() - t0;
-    await recordCall(env, "details.ids", i, res.status, ms);
-    const body = await res.text();
-    if (res.ok) {
-      await unpauseKey(env, i);
-      out.push({ key: i, status: res.status, ok: true, ms });
-      continue;
-    }
-    console.warn("places key test", i, res.status, body.slice(0, 500));
-    let err: { status?: string; message?: string; details?: { reason?: string }[] } = {};
-    try {
-      err = (JSON.parse(body) as { error?: typeof err }).error ?? {};
-    } catch {}
-    const reason = err.details?.find((d) => d.reason)?.reason ?? err.status;
-    out.push({ key: i, status: res.status, ok: false, reason, message: err.message?.replaceAll(key, "…") ?? body.slice(0, 300), ms });
-  }
-  return out;
 }
 
 const detailsKey = (placeId: string, fields: string[]) => `gdetails:${placeId}:${fields.join(",")}`;
