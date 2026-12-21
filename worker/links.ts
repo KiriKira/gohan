@@ -1,6 +1,6 @@
 import type { Env } from "./env";
 import { normalizeCity, parseJpAddress } from "../shared/jp";
-import { GoogleBudgetError, MSG_GOOGLE_DAY, MSG_GOOGLE_PAUSED, gate, isDailyRefusal, pauseKey, recordCall } from "./google";
+import { GoogleBudgetError, MSG_GOOGLE_DAY, MSG_GOOGLE_PAUSED, currentSource, gate, isDailyRefusal, pauseKey, recordCall } from "./google";
 
 /*
  * Turns Google Maps / Tabelog links into place info + public ratings.
@@ -322,14 +322,23 @@ async function placesFetch(
   throw new GoogleBudgetError(daily ? MSG_GOOGLE_DAY : MSG_GOOGLE_PAUSED);
 }
 
+/**
+ * Places results go through the Cache API for people (a preview and the save right after share
+ * one call), not for the cron: it never asks twice, and each cache read or write is one more
+ * subrequest out of the run's limit.
+ */
+const placesCached = () => currentSource() !== "cron";
+
 const detailsKey = (placeId: string, fields: string[]) => `gdetails:${placeId}:${fields.join(",")}`;
 
 async function googleDetails(env: Env, placeId: string, fields = PLACE_FIELDS): Promise<GPlace | null> {
   if (!googleKeys(env).length) return null;
-  const cached =
-    (await cacheGet<GPlace>(detailsKey(placeId, fields))) ??
-    // A full lookup (preview / search) also answers a ratings-only one
-    (fields !== PLACE_FIELDS && fields.every((f) => PLACE_FIELDS.includes(f)) ? await cacheGet<GPlace>(detailsKey(placeId, PLACE_FIELDS)) : null);
+  const useCache = placesCached();
+  const cached = !useCache
+    ? null
+    : ((await cacheGet<GPlace>(detailsKey(placeId, fields))) ??
+      // A full lookup (preview / search) also answers a ratings-only one
+      (fields !== PLACE_FIELDS && fields.every((f) => PLACE_FIELDS.includes(f)) ? await cacheGet<GPlace>(detailsKey(placeId, PLACE_FIELDS)) : null));
   if (cached) return cached;
   const res = await placesFetch(env, "details", fields, `https://places.googleapis.com/v1/places/${encodeURIComponent(placeId)}?languageCode=ja`, {
     headers: { "X-Goog-FieldMask": fields.join(",") },
@@ -339,7 +348,7 @@ async function googleDetails(env: Env, placeId: string, fields = PLACE_FIELDS): 
     return null;
   }
   const place = (await res.json()) as GPlace;
-  await cachePut(detailsKey(placeId, fields), place, GOOGLE_TTL);
+  if (useCache) await cachePut(detailsKey(placeId, fields), place, GOOGLE_TTL);
   return place;
 }
 
@@ -361,7 +370,8 @@ export async function googleSearch(
   // ~100 m grid: a map nudge doesn't make it a new search
   const where = near ? `${near.lat.toFixed(3)},${near.lng.toFixed(3)},${near.radius ?? 500}` : "-";
   const key = `gsearch:${mode}:${limit}:${where}:${q}`;
-  const cached = await cacheGet<GPlace[]>(key);
+  const useCache = placesCached();
+  const cached = useCache ? await cacheGet<GPlace[]>(key) : null;
   if (cached) return cached.map(fromGPlace);
   const body: Record<string, unknown> = { textQuery: q, languageCode: "ja", regionCode: "JP", pageSize: limit };
   if (near) {
@@ -382,9 +392,11 @@ export async function googleSearch(
     return [];
   }
   const places = ((await res.json()) as { places?: GPlace[] }).places ?? [];
-  await cachePut(key, places, GOOGLE_TTL);
-  // Full results double as details: saving the place right after needs no second call
-  if (mode === "full") for (const p of places) await cachePut(detailsKey(p.id, PLACE_FIELDS), p, GOOGLE_TTL);
+  if (useCache) {
+    await cachePut(key, places, GOOGLE_TTL);
+    // Full results double as details: saving the place right after needs no second call
+    if (mode === "full") for (const p of places) await cachePut(detailsKey(p.id, PLACE_FIELDS), p, GOOGLE_TTL);
+  }
   return places.map(fromGPlace);
 }
 
@@ -977,9 +989,10 @@ export async function reresolveGoogle(
   try {
     await resolveGoogle(env, place.google_url, info, undefined, { name: place.name, lat: place.lat, lng: place.lng });
   } catch (e) {
-    // Out of budget is not "not found": the caller must not mark the place as checked
-    if (e instanceof GoogleBudgetError) throw e;
-    console.warn("google re-resolve", e);
+    // Out of budget, or a failed call (e.g. the run's subrequest limit), is not "not found":
+    // the caller must not mark the place as checked
+    if (!(e instanceof GoogleBudgetError)) console.warn("google re-resolve", String(e));
+    throw e;
   }
   const here = place.lat !== undefined && place.lng !== undefined ? { lat: place.lat, lng: place.lng } : undefined;
   if (!info.google_place_id || (here && distanceM(here, info) >= 500)) return {};
