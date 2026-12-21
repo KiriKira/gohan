@@ -17,6 +17,10 @@ export interface LinkInfo {
   prefecture?: string;
   area?: string;
   genre?: string;
+  /** Where genre came from: Tabelog's beats Google's place type */
+  genre_src?: "tabelog" | "google";
+  /** Google's place type (e.g. ラーメン屋), also when Tabelog's genre won */
+  google_genre?: string;
   lat?: number;
   lng?: number;
   google_url?: string;
@@ -299,8 +303,8 @@ async function placesFetch(
   init: RequestInit & { headers: Record<string, string> },
 ) {
   const keys = googleKeys(env);
-  const usable = await gate(env, keys.length);
   const opName = `${op}.${tierOf(fields)}`;
+  const usable = await gate(env, keys.length, opName);
   let res: Response | undefined;
   let daily = true;
   for (const i of usable) {
@@ -477,7 +481,11 @@ export function applyCandidate(info: LinkInfo, cand: PlaceCandidate) {
   info.address ??= cand.address;
   info.prefecture ??= cand.prefecture;
   info.area ??= cand.area;
-  info.genre ??= cand.genre;
+  info.google_genre = cand.genre;
+  if (!info.genre && cand.genre) {
+    info.genre = cand.genre;
+    info.genre_src = "google";
+  }
   if (cand.lat !== undefined && cand.lng !== undefined) {
     // Places API coordinates are more trustworthy than URL viewport centres
     info.lat = cand.lat;
@@ -850,11 +858,18 @@ async function autoTabelog(env: Env, info: LinkInfo) {
     info.tabelog_rating = match.tabelog_rating;
     info.tabelog_count = match.tabelog_count;
     info.tabelog_image = match.image;
-    info.genre ??= match.genre;
+    setTabelogGenre(info, match.genre);
   } else if (candidates.length) {
     info.tabelog_candidates = candidates;
     info.warnings.push(`食べログ 上有 ${candidates.length} 家同名店，选一个关联吧`);
   }
+}
+
+/** Tabelog's genre (ラーメン、つけ麺) beats Google's place type (ラーメン屋). */
+function setTabelogGenre(info: LinkInfo, genre: string | undefined) {
+  if (!genre) return;
+  info.genre = genre;
+  info.genre_src = "tabelog";
 }
 
 async function resolveTabelog(env: Env, raw: string, info: LinkInfo) {
@@ -876,7 +891,7 @@ async function resolveTabelog(env: Env, raw: string, info: LinkInfo) {
   info.address ??= t.address;
   info.prefecture ??= t.prefecture;
   info.area ??= t.area;
-  info.genre ??= t.genre;
+  setTabelogGenre(info, t.genre);
   if (t.lat !== undefined && info.lat === undefined) {
     info.lat = t.lat;
     info.lng = t.lng;
@@ -1004,6 +1019,8 @@ export async function freshRatings(
   } = {};
   let googleSkipped = false;
   let googleTried = false;
+  /** Tabelog's genre, when its page was read (not a rating column: the caller decides) */
+  let tabelogGenre: string | undefined;
   if (opts.google !== false) {
     try {
       if (!place.google_place_id && place.google_url) {
@@ -1039,6 +1056,7 @@ export async function freshRatings(
     }
     // Also fills in photos for places added before photos were collected
     if (t?.image) out.tabelog_image = t.image;
+    tabelogGenre = t?.genre;
   }
-  return { ratings: out, googleSkipped, googleTried };
+  return { ratings: out, googleSkipped, googleTried, tabelogGenre };
 }

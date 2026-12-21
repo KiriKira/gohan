@@ -68,6 +68,10 @@ const EXACT: Record<string, [string, string]> = {
     "今日の Google 検索枠を使い切りました。日本時間 17:00 ごろにリセットされます",
     "Today's Google lookups are used up; they reset around 17:00 Japan time",
   ],
+  "这个月的 Google 免费查询额度用完了，每月 1 日（太平洋时间）重置": [
+    "今月の Google 無料検索枠を使い切りました。毎月 1 日（太平洋時間）にリセットされます",
+    "This month's free Google lookups are used up; they reset on the 1st (Pacific time)",
+  ],
   "Google 查询暂时被限流了，过几分钟再试": ["Google の検索が一時的に制限されています。数分後にもう一度お試しください", "Google lookups are rate-limited right now, try again in a few minutes"],
 
   "全站今天的 API 额度用完了，明天再来": ["今日のサイト全体の API 枠を使い切りました。また明日どうぞ", "The site's API quota for today is used up, try again tomorrow"],

@@ -15,6 +15,8 @@ export interface PlaceRow {
   prefecture: string | null;
   area: string | null;
   genre: string | null;
+  /** Where genre came from: "user" (typed in), "tabelog", "google"; null = unknown (added before 0015) */
+  genre_src?: string | null;
   lat: number;
   lng: number;
   google_url: string | null;
@@ -366,17 +368,18 @@ export async function createPlace(env: Env, user: User, input: PlaceInput) {
 
   const id = newId(10);
   const hasRatings = info.google_rating !== undefined || info.tabelog_rating !== undefined;
+  const genre = pickGenre(clean(input.genre, 60), info);
   await env.DB.prepare(
     `INSERT INTO places (id, name, address, area, genre, lat, lng, google_url, google_place_id, google_rating, google_count,
-       tabelog_url, tabelog_rating, tabelog_count, ratings_updated_at, created_by, prefecture, tabelog_image, google_rated_at)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)`,
+       tabelog_url, tabelog_rating, tabelog_count, ratings_updated_at, created_by, prefecture, tabelog_image, google_rated_at, genre_src)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)`,
   )
     .bind(
       id,
       name,
       address ?? null,
       area ?? null,
-      clean(input.genre, 60) ?? info.genre ?? null,
+      genre.genre,
       lat,
       lng,
       info.google_url ?? google_url ?? null,
@@ -391,12 +394,23 @@ export async function createPlace(env: Env, user: User, input: PlaceInput) {
       prefecture ?? null,
       info.tabelog_image ?? null,
       info.google_place_id && info.google_rating !== undefined ? now() : null,
+      genre.src,
     )
     .run();
   if (virtual(user)) await addListing(env, user.id, id);
   if (input.want === true && !virtual(user)) await env.DB.prepare("INSERT OR IGNORE INTO wants (user_id, place_id) VALUES (?1, ?2)").bind(user.id, id).run();
   await touch(env);
   return { place: await getPlace(env, id), created: true, warnings: info.warnings };
+}
+
+/**
+ * The genre to save and where it came from. The website sends back whatever the preview showed:
+ * that is not the person's own choice, so the links' genre (Tabelog's first) still wins over it.
+ */
+function pickGenre(given: string | undefined, info: LinkInfo): { genre: string | null; src: string | null } {
+  if (given && given !== info.genre && given !== info.google_genre) return { genre: given, src: "user" };
+  if (info.genre) return { genre: info.genre, src: info.genre_src ?? null };
+  return { genre: given ?? null, src: given ? "user" : null };
 }
 
 export function canEditPlace(place: { created_by: number | null }, user: User, admin: boolean) {
@@ -414,8 +428,15 @@ export async function updatePlace(env: Env, user: User, id: string, input: Place
     binds.push(v);
     sets.push(`${col} = ?${binds.length}`);
   };
-  for (const k of ["name", "address", "genre"] as const) {
+  for (const k of ["name", "address"] as const) {
     if (input[k] !== undefined) set(k, clean(input[k]) ?? null);
+  }
+  // A genre typed in is kept from then on; cleared, Tabelog's fills it again
+  const genreEdited = input.genre !== undefined && (clean(input.genre) ?? null) !== cur.genre;
+  if (genreEdited) {
+    const g = clean(input.genre) ?? null;
+    set("genre", g);
+    set("genre_src", g ? "user" : null);
   }
   if (input.area !== undefined) set("area", normalizeCity(clean(input.area, 60)) ?? null);
   if (input.prefecture !== undefined) set("prefecture", validPrefecture(input.prefecture) ?? null);
@@ -478,6 +499,10 @@ export async function updatePlace(env: Env, user: User, id: string, input: Place
       set("tabelog_rating", t ? info.tabelog_rating ?? null : null);
       set("tabelog_count", t ? info.tabelog_count ?? null : null);
       set("tabelog_image", t ? info.tabelog_image ?? null : null);
+      if (t && info.genre_src === "tabelog" && !genreEdited && cur.genre_src !== "user") {
+        set("genre", info.genre);
+        set("genre_src", "tabelog");
+      }
     }
     set("ratings_updated_at", now());
   }
@@ -520,7 +545,7 @@ export async function refreshPlace(
   opts: { strict?: boolean; cron?: boolean; google?: boolean; tabelog?: boolean } = {},
 ) {
   const p = await env.DB.prepare(
-    "SELECT id, name, lat, lng, google_url, google_place_id, tabelog_url, google_rated_at FROM places WHERE id = ?1",
+    "SELECT id, name, lat, lng, google_url, google_place_id, tabelog_url, google_rated_at, genre, genre_src FROM places WHERE id = ?1",
   )
     .bind(id)
     .first<{
@@ -532,15 +557,23 @@ export async function refreshPlace(
       google_place_id: string | null;
       tabelog_url: string | null;
       google_rated_at: number | null;
+      genre: string | null;
+      genre_src: string | null;
     }>();
   if (!p) throw new HttpError(404, "店铺不存在");
   let google = opts.google !== false;
   if (google && !opts.cron && p.google_place_id && p.google_rated_at && now() - p.google_rated_at < 86400) google = false;
   const tabelog = opts.tabelog !== false && !!p.tabelog_url;
-  const { ratings: r, googleSkipped, googleTried } = await freshRatings(env, p, { cron: opts.cron, google, tabelog });
+  const { ratings: r, googleSkipped, googleTried, tabelogGenre } = await freshRatings(env, p, { cron: opts.cron, google, tabelog });
   await dropTakenGoogle(env, id, r);
   const cols: string[] = Object.keys(r);
   const values: unknown[] = cols.map((c) => (r as any)[c]);
+  // With a Tabelog page, its genre is the one to show, unless someone typed their own
+  const newGenre = !!tabelogGenre && p.genre_src !== "user" && (tabelogGenre !== p.genre || p.genre_src !== "tabelog");
+  if (newGenre) {
+    cols.push("genre", "genre_src");
+    values.push(tabelogGenre, "tabelog");
+  }
   if (!cols.length && opts.strict && (googleTried || googleSkipped || tabelog)) {
     throw googleSkipped && !tabelog ? new GoogleBudgetError(GOOGLE_SKIPPED) : new HttpError(502, "评分抓取失败，稍后再试");
   }
@@ -560,7 +593,7 @@ export async function refreshPlace(
       .bind(...values, id)
       .run();
   }
-  if (Object.keys(r).length) await touch(env);
+  if (Object.keys(r).length || newGenre) await touch(env);
   return { googleSkipped };
 }
 

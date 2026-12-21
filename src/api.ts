@@ -139,16 +139,21 @@ export interface Usage {
   used: { calls: number; writes: number; photos: number };
   limit: { calls: number; writes: number; photos: number };
   /** Real Google calls today (Pacific day); limit null = no personal limit (admins); left = what can still be used */
-  google: { day: string; used: number; limit: number | null; left: number } | null;
+  google: { day: string; used: number; limit: number | null; left: number | null } | null;
 }
 
 /** Admin: Google Places API calls per Pacific-time day (see worker/google.ts) */
 export interface GoogleUsage {
   day: string;
   keys: number;
-  budget_per_key: number;
-  capacity: number;
-  shares: { cron: number };
+  month: string;
+  /** Each key's calls a day, in key order (null: no daily limit) */
+  budgets: (number | null)[];
+  /** This month's calls against each monthly SKU budget */
+  monthly: { key: number; op: string; used: number; limit: number }[];
+  /** null: some key has no daily limit */
+  capacity: number | null;
+  shares: { cron: number | null };
   today: { total: number; by_key: number[]; by_src: Partial<Record<"web" | "mcp" | "api" | "cron", number>>; paused: ("day" | "short" | null)[] };
   rows: { day: string; src: string; op: string; key_idx: number; calls: number; errors: number }[];
 }

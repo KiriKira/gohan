@@ -243,8 +243,10 @@ export const JA: Record<string, string> = {
 
   // admin: Google usage
   "Google 查询额度": "Google 検索枠",
-  "按 Google 的太平洋时间计，北京时间约 16:00 / 日本时间约 17:00 重置；每个 key 每天最多 {n} 次。":
-    "Google の太平洋時間で集計し、日本時間 17:00 ごろにリセット。キーごとに 1 日 {n} 回まで。",
+  "按 Google 的太平洋时间计，每天在北京时间约 16:00 / 日本时间约 17:00 重置，每月的额度在每月 1 日重置；主 key 用完再用备用 key。":
+    "Google の太平洋時間で集計し、毎日 日本時間 17:00 ごろ、月の枠は毎月 1 日にリセット。メインキーを使い切ったら予備キーを使います。",
+  本月: "今月",
+  不限: "制限なし",
   今天合计: "今日の合計",
   网页: "Web",
   后台任务: "バックグラウンド",
@@ -572,8 +574,10 @@ export const EN: Record<string, string> = {
 
   // admin: Google usage
   "Google 查询额度": "Google lookups",
-  "按 Google 的太平洋时间计，北京时间约 16:00 / 日本时间约 17:00 重置；每个 key 每天最多 {n} 次。":
-    "Counted by Google's Pacific-time day, resetting around 17:00 Japan time; at most {n} a day per key.",
+  "按 Google 的太平洋时间计，每天在北京时间约 16:00 / 日本时间约 17:00 重置，每月的额度在每月 1 日重置；主 key 用完再用备用 key。":
+    "Counted on Google's Pacific-time days (reset around 17:00 Japan time) and months (reset on the 1st); the fallback key is used once the main key is used up.",
+  本月: "this month",
+  不限: "no limit",
   今天合计: "Today in total",
   网页: "Website",
   后台任务: "Background jobs",
