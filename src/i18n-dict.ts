@@ -524,6 +524,7 @@ export const EN: Record<string, string> = {
   "しゃぶしゃぶ・すき焼き": "Shabu-shabu & sukiyaki",
   郷土料理: "Regional dishes",
   ラーメン: "Ramen",
+  "ラーメン・そば": "Ramen & soba",
   つけ麺: "Tsukemen",
   "まぜそば・油そば": "Mazesoba",
   担々麺: "Tantanmen",

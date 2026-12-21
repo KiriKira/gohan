@@ -1972,7 +1972,7 @@ textarea.body {
   animation: node-in-down 0.42s var(--spring) backwards;
   animation-delay: calc(var(--i) * 28ms);
 }
-.drill-grid.up .node {
+.drill-grid.dir-up .node {
   animation-name: node-in-up;
 }
 .node:hover:not(:disabled) {
