@@ -25,7 +25,9 @@ import { HttpError } from "./util";
  *                          5,000 of each Pro SKU. "details.enterprise=500" sets one SKU. A key
  *                          without an entry has no monthly limit.
  * The website, MCP and API tokens share what the keys allow (the main key first, then the
- * fallback); the cron is held to 30 % of the daily budgets (keys without one add nothing). Token users who are not admins are also held
+ * fallback). The cron may use at most 30 % of the keys that have a daily budget (a Demo key's
+ * day is shared with people), but keys without one (a billed key within its monthly budget)
+ * are open to it: their free usage would otherwise go unused. Token users who are not admins are also held
  * to a number of real Google calls a day each (TOKEN_DAILY_QUOTA's 4th number, default 60),
  * counted in `google_user_usage` per Pacific day; admins have no personal limit.
  *
@@ -112,6 +114,11 @@ export function monthlyBudgets(env: Env, nKeys: number): Map<string, number>[] {
   });
 }
 
+/** Today's cron calls on the keys that have a daily budget (what the cron's share limits). */
+function cronOnDailyKeys(st: State, daily: Limit[]) {
+  return st.cronByKey.reduce((a, n, i) => (daily[i] !== null ? a + n : a), 0);
+}
+
 /** What the daily budgets add up to (null when a key has none), and the cron's share of it. */
 function capacity(daily: Limit[]) {
   const finite = daily.filter((n): n is number => n !== null);
@@ -155,6 +162,8 @@ interface State {
   /** This month's calls per key and SKU */
   monthByKey: Map<string, number>[];
   bySrc: Partial<Record<Source, number>>;
+  /** Today's cron calls per key */
+  cronByKey: number[];
   total: number;
   paused: Pause[];
   /** Today's calls by the token user of this request, if any */
@@ -183,6 +192,7 @@ async function loadState(env: Env, nKeys: number, userId?: number): Promise<Stat
     byKey: Array(nKeys).fill(0),
     monthByKey: [...Array(nKeys)].map(() => new Map()),
     bySrc: {},
+    cronByKey: Array(nKeys).fill(0),
     total: 0,
     paused: Array(nKeys).fill(null),
     mine: (mine.results[0] as { calls: number } | undefined)?.calls ?? 0,
@@ -190,6 +200,7 @@ async function loadState(env: Env, nKeys: number, userId?: number): Promise<Stat
   for (const r of usage.results as { key_idx: number; src: Source; n: number }[]) {
     if (r.key_idx < nKeys) st.byKey[r.key_idx] += r.n;
     st.bySrc[r.src] = (st.bySrc[r.src] ?? 0) + r.n;
+    if (r.src === "cron" && r.key_idx < nKeys) st.cronByKey[r.key_idx] += r.n;
     st.total += r.n;
   }
   for (const r of month.results as { key_idx: number; op: string; n: number }[]) {
@@ -219,19 +230,20 @@ export async function gate(env: Env, nKeys: number, op: string): Promise<number[
   }
   const daily = dailyBudgets(env, nKeys);
   const monthly = monthlyBudgets(env, nKeys);
-  const cron = capacity(daily).cron;
-  if (currentSource() === "cron" && cron !== null && (st.bySrc.cron ?? 0) >= cron) throw new GoogleBudgetError(MSG_GOOGLE_CRON);
+  // The cron's share of the daily-limited keys used up: only keys without a daily budget are left to it
+  const cronShut = currentSource() === "cron" && cronOnDailyKeys(st, daily) >= (capacity(daily).cron ?? Infinity);
   const limit = token ? userGoogleLimit(env, !!ctx.admin) : null;
   if (limit !== null && st.mine >= limit) throw new GoogleBudgetError(MSG_GOOGLE_USER.replace("{n}", String(limit)));
   // Why each key can't take the call, if it can't
   const blocked = [...Array(nKeys).keys()].map((i): Pause | "month" => {
     if (st.paused[i]) return st.paused[i];
-    if (daily[i] !== null && st.byKey[i] >= daily[i]!) return "day";
+    if (daily[i] !== null && (cronShut || st.byKey[i] >= daily[i]!)) return "day";
     const m = monthly[i].get(op);
     if (m !== undefined && (st.monthByKey[i].get(op) ?? 0) >= m) return "month";
     return null;
   });
   const usable = [...Array(nKeys).keys()].filter((i) => !blocked[i]);
+  if (!usable.length && cronShut) throw new GoogleBudgetError(MSG_GOOGLE_CRON);
   if (!usable.length) {
     // The soonest way back: a short pause, then tomorrow, then next month
     throw new GoogleBudgetError(blocked.includes("short") ? MSG_GOOGLE_PAUSED : blocked.includes("day") ? MSG_GOOGLE_DAY : MSG_GOOGLE_MONTH);
@@ -312,7 +324,8 @@ export async function googleUsageReport(env: Env, nKeys: number) {
     monthly,
     /** null: some key has no daily limit */
     capacity: cap.total,
-    shares: { cron: cap.cron },
+    /** cron: its share of the daily-limited keys; cron_used: its calls on those keys today */
+    shares: { cron: cap.cron, cron_used: cronOnDailyKeys(st, daily) },
     today: { total: st.total, by_key: st.byKey, by_src: st.bySrc, paused: st.paused },
     rows: rows.results,
   };

@@ -153,7 +153,8 @@ export interface GoogleUsage {
   monthly: { key: number; op: string; used: number; limit: number }[];
   /** null: some key has no daily limit */
   capacity: number | null;
-  shares: { cron: number | null };
+  /** cron: its share of the keys with a daily budget; cron_used: its calls on those keys today */
+  shares: { cron: number | null; cron_used?: number };
   today: { total: number; by_key: number[]; by_src: Partial<Record<"web" | "mcp" | "api" | "cron", number>>; paused: ("day" | "short" | null)[] };
   rows: { day: string; src: string; op: string; key_idx: number; calls: number; errors: number }[];
 }
