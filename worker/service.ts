@@ -524,6 +524,7 @@ export async function updatePlace(env: Env, user: User, id: string, input: Place
       {
         autoTabelog: false,
         findGoogle: !cur.google_place_id,
+        fresh: true,
         hint: { name: clean(input.name, 120) ?? cur.name, lat: input.lat ?? cur.lat, lng: input.lng ?? cur.lng },
       },
     );
@@ -697,7 +698,7 @@ export async function backfillGooglePlaceIds(env: Env, batch = 20) {
     await dropTakenGoogle(env, p.id, r);
     const cols = Object.keys(r) as (keyof typeof r)[];
     const sets = [...cols.map((c, i) => `${c} = ?${i + 1}`), `google_checked_at = ?${cols.length + 1}`];
-    if (r.google_place_id) sets.push(`google_rated_at = ?${cols.length + 1}`);
+    if (r.google_place_id && r.google_rating !== undefined) sets.push(`google_rated_at = ?${cols.length + 1}`);
     await env.DB.prepare(`UPDATE places SET ${sets.join(", ")} WHERE id = ?${cols.length + 2}`)
       .bind(...cols.map((c) => r[c] ?? null), now(), p.id)
       .run();
@@ -709,6 +710,8 @@ export async function backfillGooglePlaceIds(env: Env, batch = 20) {
 
 /** Google ratings barely move: refreshed monthly, a few a day (each one is an Enterprise call). */
 export const GOOGLE_REFRESH_DAYS = 30;
+/** Places still without a first Google rating: more at a time, they were added while the budget was used up. */
+const NEVER_RATED_BATCH = 6;
 /** Tabelog pages come through Browser Run (its own daily budget), weekly-ish as before. */
 export const TABELOG_REFRESH_DAYS = 6;
 
@@ -730,6 +733,14 @@ export async function refreshStaleRatings(env: Env, tabelogBatch = 4, googleBatc
     }
   };
   if (googleKeys(env).length && googleBatch > 0) {
+    // Saved while no key could fetch a rating (refreshPlace stamps google_rated_at once Google was asked)
+    await run(
+      `SELECT id FROM places WHERE google_place_id IS NOT NULL AND google_rated_at IS NULL AND COALESCE(google_rated_at, 0) < ?1
+        ORDER BY created_at LIMIT ?2`,
+      GOOGLE_REFRESH_DAYS,
+      NEVER_RATED_BATCH,
+      { google: true, tabelog: false },
+    );
     await run(
       `SELECT id FROM places WHERE google_place_id IS NOT NULL AND COALESCE(google_rated_at, 0) < ?1
         ORDER BY COALESCE(google_rated_at, 0) LIMIT ?2`,
@@ -1084,6 +1095,7 @@ export async function cleanup(env: Env) {
   await env.DB.batch([
     env.DB.prepare("DELETE FROM upload_tickets WHERE expires_at < ?1").bind(now()),
     env.DB.prepare("DELETE FROM usage WHERE day < ?1").bind(cutoff),
+    env.DB.prepare("DELETE FROM google_matches WHERE created_at < ?1").bind(now() - 180 * 86400),
   ]);
 }
 

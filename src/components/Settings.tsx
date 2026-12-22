@@ -62,6 +62,11 @@ function GoogleUsage() {
   const keyName = (i: number) => (i === 0 ? t("主 key") : t("备用 key"));
   if (!u || !u.keys) return null;
   const src = u.today.by_src;
+  // Google refused one method on a key that still answers the other
+  const pausedNote = (key: number, method: string) => {
+    const p = u.today.paused_methods.find((x) => x.key === key && x.method === method);
+    return !p ? "" : p.until === "day" ? t("（今天已停用）") : t("（限流暂停中）");
+  };
   // [label, used, max (null: no limit)]
   const bars: [string, number, number | null][] = [
     [t("今天合计"), u.today.total, u.capacity],
@@ -76,6 +81,9 @@ function GoogleUsage() {
           n,
           u.budgets[i] ?? null,
         ] as [string, number, number | null],
+    ),
+    ...u.daily_methods.map(
+      (m) => [`${keyName(m.key)} · ${t("今天")} ${m.method}${pausedNote(m.key, m.method)}`, m.used, m.limit] as [string, number, number | null],
     ),
     ...u.monthly.map(
       (m) => [`${keyName(m.key)} · ${t("本月")} ${m.op}`, m.used, m.limit] as [string, number, number | null],

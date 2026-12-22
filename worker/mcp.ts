@@ -127,7 +127,7 @@ const TOOLS = [
   {
     name: "lookup_link",
     description:
-      "Preview what a Google Maps or Tabelog link resolves to (name, address, coordinates, ratings) without saving. Also tells whether it is already on the list. A Tabelog link is matched to its Google place, and a Google link to its Tabelog page; when a chain has several same-name Tabelog branches and none clearly fits, they come back as tabelog_candidates: pass the right tabelog_url to add_place.",
+      "Preview what a Google Maps or Tabelog link resolves to (name, address, coordinates, Tabelog rating) without saving. Also tells whether it is already on the list. The Google rating is only there when it is already known: add_place fetches it. add_place resolves links by itself, so there is no need to preview each one first. A Tabelog link is matched to its Google place, and a Google link to its Tabelog page; when a chain has several same-name Tabelog branches and none clearly fits, they come back as tabelog_candidates: pass the right tabelog_url to add_place.",
     inputSchema: { type: "object", properties: { url: { type: "string" } }, required: ["url"] },
     annotations: { readOnlyHint: true },
   },
@@ -452,7 +452,7 @@ async function callTool(
     case "lookup_link": {
       const url = String(args.url ?? "");
       const isTabelog = /tabelog\.com/.test(url);
-      const info = await resolveLinks(env, isTabelog ? { tabelog_url: url } : { google_url: url });
+      const info = await resolveLinks(env, isTabelog ? { tabelog_url: url } : { google_url: url }, { ratings: false });
       const existing = await env.DB.prepare(
         "SELECT id FROM places WHERE (google_place_id IS NOT NULL AND google_place_id = ?1) OR (tabelog_url IS NOT NULL AND tabelog_url = ?2)",
       )
@@ -462,7 +462,7 @@ async function callTool(
     }
     case "search_google_places": {
       if (!googleKeys(env).length) throw new HttpError(400, "Server has no GOOGLE_MAPS_API_KEY configured");
-      return { results: await googleSearch(env, String(args.query ?? ""), undefined, 8, "lite") };
+      return { results: await googleSearch(env, String(args.query ?? ""), undefined, 8) };
     }
     case "add_place": {
       const actor = await actingAs(env, user, me.admin, args.as);
