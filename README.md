@@ -172,7 +172,7 @@ claude mcp add --transport http gohan https://<你的域名>/mcp --header "Autho
 
 | 工具 | 用途 |
 | --- | --- |
-| `search_places` / `get_place` | 搜店、看店铺详情和大家的点评（`mine: true` 是你自己的帖子，`can_edit` 表示你能不能改这家店） |
+| `search_places` / `get_place` | 搜店（结果带链接、坐标和评分，`can_edit` 表示你能不能改这家店；清单长时用 `offset` / `next_offset` 翻页）、看一家店大家的点评（`mine: true` 是你自己的帖子）。写操作返回保存后的店铺摘要，不带点评 |
 | `lookup_link` / `search_google_places` | 预览 Google / 食べログ 链接，或在 Google 上搜店 |
 | `add_place` / `update_place` | 加店（`want: true` 同时加到想吃）；修改店铺信息（只限添加者和管理员） |
 | `set_want` | 把店加到 / 移出自己的想吃清单；`search_places` 带 `wanted: true` 列出想吃清单 |

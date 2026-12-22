@@ -84,7 +84,7 @@ SELECT p.*,
   (SELECT GROUP_CONCAT(w.user_id) FROM (SELECT user_id FROM wants WHERE place_id = p.id ORDER BY created_at) w) AS want_ids
 FROM places p
 LEFT JOIN latest l ON l.place_id = p.id AND l.rn = 1
-${one ? "WHERE p.id = ?1 GROUP BY p.id" : "GROUP BY p.id ORDER BY COALESCE(last_review_at, p.created_at) DESC LIMIT 5000"}
+${one ? "WHERE p.id = ?1 GROUP BY p.id" : "GROUP BY p.id ORDER BY COALESCE(last_review_at, p.created_at) DESC, p.id LIMIT 5000"}
 `;
 
 function overallVerdict(c: Record<Verdict, number>): Verdict | null {
@@ -187,10 +187,15 @@ export async function listPlaces(
   return opts.limit ? places.slice(0, opts.limit) : places;
 }
 
-export async function getPlace(env: Env, id: string) {
+/** One place as the list shows it, without its reviews: what MCP writes answer with. */
+export async function getSummary(env: Env, id: string): Promise<PlaceSummary> {
   const row = await env.DB.prepare(summarySql(true)).bind(id).first();
   if (!row) throw new HttpError(404, "店铺不存在");
-  const place = toSummary(row, (await listMarks(env, id)).get(id));
+  return toSummary(row, (await listMarks(env, id)).get(id));
+}
+
+export async function getPlace(env: Env, id: string) {
+  const place = await getSummary(env, id);
   const [{ results: reviews }, { results: photos }, { results: wanters }] = await env.DB.batch([
     env.DB.prepare(
       `SELECT r.id, r.verdict, r.body, r.created_at, r.updated_at,
@@ -332,7 +337,7 @@ async function findDuplicate(env: Env, info: { google_place_id?: string; tabelog
   return null;
 }
 
-/** Creates a place (resolving links for ratings). Returns the existing one when it's a duplicate. */
+/** Creates a place (resolving links for ratings). Returns the existing one's id when it's a duplicate. */
 export async function createPlace(env: Env, user: User, input: PlaceInput) {
   const google_url = extractUrl(clean(input.google_url, 2000));
   const tabelog_url = extractUrl(clean(input.tabelog_url, 2000));
@@ -360,7 +365,7 @@ export async function createPlace(env: Env, user: User, input: PlaceInput) {
     if (tabelog_url) await attachTabelog(env, dup, info);
     if (input.want === true && !virtual(user)) await setWant(env, user, dup, true);
     if (virtual(user)) await addListing(env, user.id, dup);
-    return { place: await getPlace(env, dup), created: false, warnings: info.warnings };
+    return { id: dup, created: false, warnings: info.warnings };
   }
 
   // Prefecture / municipality for the area filter: explicit input › links › address › reverse geocode
@@ -409,7 +414,7 @@ export async function createPlace(env: Env, user: User, input: PlaceInput) {
   if (virtual(user)) await addListing(env, user.id, id);
   if (input.want === true && !virtual(user)) await env.DB.prepare("INSERT OR IGNORE INTO wants (user_id, place_id) VALUES (?1, ?2)").bind(user.id, id).run();
   await touch(env);
-  return { place: await getPlace(env, id), created: true, warnings: info.warnings };
+  return { id, created: true, warnings: info.warnings };
 }
 
 /**
@@ -567,7 +572,6 @@ export async function updatePlace(env: Env, user: User, id: string, input: Place
     }
     await touch(env);
   }
-  return getPlace(env, id);
 }
 
 /** 想吃: save a place you haven't eaten at yet, or take it off your list. */

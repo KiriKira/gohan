@@ -11,6 +11,7 @@ import {
   decodeBase64,
   deleteReview,
   getPlace,
+  getSummary,
   listPlaces,
   removeListing,
   setWant,
@@ -40,7 +41,8 @@ const TOOLS = [
     name: "search_places",
     description:
       "Search the shared list of restaurants friends have eaten at or want to try (小众点评). Empty query lists the most recent ones. wanted: true lists your own 想吃 (want to eat) list. " +
-      "Besides friends' own places there are lists collected from the web, each kept by a virtual account (e.g. every shop a YouTuber visited, see list_virtual_accounts): pass list to search one of them or everything.",
+      "Besides friends' own places there are lists collected from the web, each kept by a virtual account (e.g. every shop a YouTuber visited, see list_virtual_accounts): pass list to search one of them or everything. " +
+      "Each result has the place's links, coordinates, ratings and verdict counts, so get_place is only needed to read reviews. To go through a long list, raise limit and pass the returned next_offset as offset until it is null.",
     inputSchema: {
       type: "object",
       properties: {
@@ -52,6 +54,7 @@ const TOOLS = [
         verdict: { type: "string", enum: VERDICT_ENUM, description: "Only places whose overall verdict is this" },
         wanted: { type: "boolean", description: "Only places on your own 想吃 (want to eat) list" },
         limit: { type: "integer", minimum: 1, maximum: 100, default: 20 },
+        offset: { type: "integer", minimum: 0, default: 0, description: "Skip this many results: next_offset from the previous page" },
       },
     },
     annotations: { readOnlyHint: true },
@@ -117,7 +120,7 @@ const TOOLS = [
   },
   {
     name: "get_place",
-    description: "Get one restaurant with Google / Tabelog ratings and every friend's review.",
+    description: "Get one restaurant with every review and photo. search_places and the write tools already return everything else about a place.",
     inputSchema: { type: "object", properties: { place_id: { type: "string" } }, required: ["place_id"] },
     annotations: { readOnlyHint: true },
   },
@@ -142,7 +145,7 @@ const TOOLS = [
   {
     name: "add_place",
     description:
-      "Add a restaurant. Prefer giving google_maps_url and/or tabelog_url: name, location, genre and public ratings are filled in automatically, and one link is enough (the other site is looked up by name and location). Without links, name + lat + lng are required. Returns the existing place if it's already on the list (a tabelog_url it lacks is attached to it). " +
+      "Add a restaurant. Prefer giving google_maps_url and/or tabelog_url: name, location, genre and public ratings are filled in automatically, and one link is enough (the other site is looked up by name and location). Without links, name + lat + lng are required. Returns the existing place if it's already on the list (a tabelog_url it lacks is attached to it). The answer is the place as saved, so there is no need to check it with get_place. " +
       "For a place the user hasn't eaten at yet and wants to try, pass want: true (saves it to their 想吃 list, also when it was already on the map) and don't add a review.",
     inputSchema: {
       type: "object",
@@ -182,7 +185,7 @@ const TOOLS = [
   {
     name: "update_place",
     description:
-      "Fix details of a place or attach a Google Maps / Tabelog link to it (ratings refresh automatically; a Tabelog link also brings Tabelog's genre unless the genre was set by hand). A genre given here is kept from then on. Only the person who added the place (see can_edit in get_place) and admins can do this.",
+      "Fix details of a place or attach a Google Maps / Tabelog link to it (ratings refresh automatically; a Tabelog link also brings Tabelog's genre unless the genre was set by hand). A genre given here is kept from then on. Only the person who added the place (see can_edit in search_places) and admins can do this.",
     inputSchema: {
       type: "object",
       properties: {
@@ -291,6 +294,10 @@ function brief(p: PlaceSummary, origin: string, me: Me, accounts: VirtualAccount
     area: p.area,
     genre: p.genre,
     address: p.address,
+    lat: p.lat,
+    lng: p.lng,
+    google_url: p.google_url,
+    tabelog_url: p.tabelog_url,
     verdict: p.verdict ? VERDICT_LABEL[p.verdict] : null,
     friends: counts || "还没有评价",
     on_friends_list: p.friend,
@@ -305,6 +312,7 @@ function brief(p: PlaceSummary, origin: string, me: Me, accounts: VirtualAccount
     tabelog_count: p.tabelog_count,
     want_count: p.want_by.length,
     i_want: p.want_by.includes(me.user.id),
+    can_edit: canEditPlace(p, me.user, me.admin),
     url: `${origin}/p/${p.id}`,
   };
 }
@@ -313,12 +321,7 @@ function detail(p: Awaited<ReturnType<typeof getPlace>>, origin: string, me: Me,
   return {
     ...brief(p, origin, me, accounts),
     wanted_by: p.wanters.map((w) => w.user.name),
-    lat: p.lat,
-    lng: p.lng,
-    google_url: p.google_url,
-    tabelog_url: p.tabelog_url,
     added_by: p.creator?.name ?? null,
-    can_edit: canEditPlace(p, me.user, me.admin),
     reviews: p.reviews.map((r) => ({
       id: r.id,
       by: r.user.name,
@@ -395,6 +398,8 @@ async function callTool(
   const needAdmin = () => {
     if (!me.admin) throw new HttpError(403, "只有管理员可以操作");
   };
+  // Writes answer with the place's summary, not every review: cheaper to read, and enough to check the result
+  const saved = async (id: string) => brief(await getSummary(env, id), origin, me, accounts);
 
   switch (name) {
     case "whoami":
@@ -437,8 +442,10 @@ async function callTool(
         scope: args.wanted === true ? "all" : scope,
         wantedBy: args.wanted === true ? user.id : undefined,
       });
-      const limit = Math.min(Math.max(Number(args.limit) || 20, 1), 100);
-      return { total: places.length, places: places.slice(0, limit).map((p) => brief(p, origin, me, accounts)) };
+      const limit = Math.min(Math.max(Math.floor(Number(args.limit)) || 20, 1), 100);
+      const offset = Math.max(Math.floor(Number(args.offset)) || 0, 0);
+      const end = offset + limit;
+      return { total: places.length, next_offset: end < places.length ? end : null, places: places.slice(offset, end).map((p) => brief(p, origin, me, accounts)) };
     }
     case "get_place":
       return detail(await getPlace(env, String(args.place_id)), origin, me, accounts);
@@ -472,15 +479,15 @@ async function callTool(
         tabelog_url: args.tabelog_url,
         want: args.want === true,
       });
-      return { created: res.created, warnings: res.warnings, place: detail(res.place, origin, me, accounts) };
+      return { created: res.created, warnings: res.warnings, place: await saved(res.id) };
     }
     case "set_want": {
       const placeId = String(args.place_id);
       await setWant(env, user, placeId, args.want !== false);
-      return detail(await getPlace(env, placeId), origin, me, accounts);
+      return saved(placeId);
     }
     case "update_place": {
-      const p = await updatePlace(
+      await updatePlace(
         env,
         user,
         String(args.place_id),
@@ -499,7 +506,7 @@ async function callTool(
         me.admin,
       );
       later(refreshPage(env, site, String(args.place_id)));
-      return detail(p, origin, me, accounts);
+      return saved(String(args.place_id));
     }
     case "upload_photos": {
       const t = await createUploadTicket(env, user, Number(args.count) || 1);
@@ -522,7 +529,7 @@ async function callTool(
         photo_ids: ids,
       });
       later(afterReviewSaved(env, site, id));
-      return { review_id: id, place: detail(await getPlace(env, String(args.place_id)), origin, me, accounts) };
+      return { review_id: id, place: await saved(String(args.place_id)) };
     }
     case "update_review": {
       const uploaded = await photosFromArgs(env, user, list(args.add_photo_urls, 6), []);
@@ -533,7 +540,7 @@ async function callTool(
         remove_photo_ids: args.remove_photo_ids,
       }, me.admin);
       later(afterReviewSaved(env, site, String(args.review_id)));
-      return { review_id: args.review_id, place: detail(await getPlace(env, placeId), origin, me, accounts) };
+      return { review_id: args.review_id, place: await saved(placeId) };
     }
     case "delete_review":
       later(refreshPage(env, site, await deleteReview(env, user, String(args.review_id), me.admin)));
@@ -562,12 +569,13 @@ async function handleMessage(c: Context<AppEnv>, msg: any) {
         result = {
           protocolVersion: SUPPORTED_VERSIONS.includes(requested) ? requested : SUPPORTED_VERSIONS[1],
           capabilities: { tools: { listChanged: false } },
-          serverInfo: { name: "gohan", title: "Go飯", version: "0.3.0" },
+          serverInfo: { name: "gohan", title: "Go飯", version: "0.4.0" },
           instructions:
             "Go飯 (Gohan) is a friends-only restaurant map for Japan. Verdicts are 必吃 (must eat) > 可吃 (fine) > 果腹 (fills you up) > 拉完了 (terrible). " +
             "To log a meal: search_places first to avoid duplicates, add_place with a Google Maps or Tabelog link, then add_review. " +
             "Posts can start as just photos (upload_photos → add_review with photo_ids) and get a verdict / comment later via update_review. " +
             "Places the user hasn't eaten at yet go on their 想吃 (want to eat) list: add_place with want: true, or set_want; search_places with wanted: true lists them. " +
+            "Write tools answer with the place as saved, and search_places pages through whole lists: don't call get_place for each place, only to read its reviews. " +
             "Calls are rate limited (free hosting): avoid polling, and call whoami to see today's usage.",
         };
         break;
