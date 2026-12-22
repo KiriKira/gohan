@@ -243,17 +243,16 @@ export const JA: Record<string, string> = {
 
   // admin: Google usage
   "Google 查询额度": "Google 検索枠",
-  "按 Google 的太平洋时间计，每天在北京时间约 16:00 / 日本时间约 17:00 重置，每月的额度在每月 1 日重置；主 key 用完再用备用 key。":
-    "Google の太平洋時間で集計し、毎日 日本時間 17:00 ごろ、月の枠は毎月 1 日にリセット。メインキーを使い切ったら予備キーを使います。",
+  "按 Google 的太平洋时间计，每天在北京时间约 16:00 / 日本时间约 17:00 重置，每月的额度在每月 1 日重置。先用 Demo Key，再用各个正式 key 剩得最多的免费额度。":
+    "Google の太平洋時間で集計し、毎日 日本時間 17:00 ごろ、月の枠は毎月 1 日にリセット。Demo キーを先に使い、次に正式キーのうち無料枠が一番残っているものを使います。",
   本月: "今月",
   不限: "制限なし",
   今天: "今日",
   今天合计: "今日の合計",
   网页: "Web",
   后台任务: "バックグラウンド",
-  "后台任务（有每日上限的 key）": "バックグラウンド（1 日上限のあるキー）",
-  "主 key": "メインキー",
-  "备用 key": "予備キー",
+  "后台任务（Demo Key）": "バックグラウンド（Demo キー）",
+  正式: "正式",
   "（今天已停用）": "（今日は停止中）",
   "（限流暂停中）": "（制限で一時停止中）",
   "失败 {n}": "失敗 {n}",
@@ -577,16 +576,16 @@ export const EN: Record<string, string> = {
 
   // admin: Google usage
   "Google 查询额度": "Google lookups",
-  "按 Google 的太平洋时间计，每天在北京时间约 16:00 / 日本时间约 17:00 重置，每月的额度在每月 1 日重置；主 key 用完再用备用 key。":
-    "Counted on Google's Pacific-time days (reset around 17:00 Japan time) and months (reset on the 1st); the fallback key is used once the main key is used up.",
+  "按 Google 的太平洋时间计，每天在北京时间约 16:00 / 日本时间约 17:00 重置，每月的额度在每月 1 日重置。先用 Demo Key，再用各个正式 key 剩得最多的免费额度。":
+    "Counted on Google's Pacific-time days (reset around 17:00 Japan time) and months (reset on the 1st). Demo Keys are used first, then whichever billed key has most free usage left.",
   本月: "this month",
   不限: "no limit",
+  今天: "today",
   今天合计: "Today in total",
   网页: "Website",
   后台任务: "Background jobs",
-  "后台任务（有每日上限的 key）": "Background jobs (keys with a daily limit)",
-  "主 key": "Main key",
-  "备用 key": "Fallback key",
+  "后台任务（Demo Key）": "Background jobs (Demo Keys)",
+  正式: "Billed",
   "（今天已停用）": " (off for today)",
   "（限流暂停中）": " (paused, rate-limited)",
   "失败 {n}": "{n} failed",

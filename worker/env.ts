@@ -7,12 +7,11 @@ export interface Env {
   /** Only for testing against a mock provider; defaults to https://oauth.telegram.org */
   TELEGRAM_OIDC_ISSUER?: string;
   GOOGLE_MAPS_API_KEY?: string;
-  /** Second Places API key, used when the first is rate-limited or out of quota */
+  /** More Places API keys, as many as you like (…_FALLBACK, …_FALLBACK_2, …_FALLBACK_3) */
   GOOGLE_MAPS_API_KEY_FALLBACK?: string;
-  /** Places API calls allowed per Pacific-time day, per key in key order, e.g. "90,none" or "details=90 searchText=90, none" (default 90); see google.ts */
-  GOOGLE_DAILY_BUDGET?: string;
-  /** Places API calls allowed per Pacific-time month per SKU, keys separated by ";", e.g. "none; enterprise=1000 pro=5000"; see google.ts */
-  GOOGLE_MONTHLY_BUDGET?: string;
+  [key: `GOOGLE_MAPS_API_KEY_FALLBACK_${number}`]: string | undefined;
+  /** What each key is, in that order: "demo" or "billed", with limits if not the default ones, e.g. "demo, billed"; see google.ts */
+  GOOGLE_KEY_TYPES?: string;
   /** Bot token from BotFather: used for the group check and approval messages */
   TELEGRAM_BOT_TOKEN?: string;
   /** Chat id of the friends group (e.g. -1001234567890). Members get in automatically. */

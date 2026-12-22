@@ -59,35 +59,26 @@ function GoogleUsage() {
   useEffect(() => {
     api.googleUsage().then(setU, () => {});
   }, []);
-  const keyName = (i: number) => (i === 0 ? t("主 key") : t("备用 key"));
-  if (!u || !u.keys) return null;
+  if (!u || !u.keys.length) return null;
   const src = u.today.by_src;
-  // Google refused one method on a key that still answers the other
-  const pausedNote = (key: number, method: string) => {
-    const p = u.today.paused_methods.find((x) => x.key === key && x.method === method);
-    return !p ? "" : p.until === "day" ? t("（今天已停用）") : t("（限流暂停中）");
-  };
-  // [label, used, max (null: no limit)]
-  const bars: [string, number, number | null][] = [
-    [t("今天合计"), u.today.total, u.capacity],
-    [t("网页"), src.web ?? 0, u.capacity],
-    ["MCP / API", (src.mcp ?? 0) + (src.api ?? 0), u.capacity],
-    [t("后台任务（有每日上限的 key）"), u.shares.cron_used ?? src.cron ?? 0, u.shares.cron],
-    ...u.today.by_key.map(
-      (n, i) =>
-        [
-          keyName(i) +
-            (u.today.paused[i] === "day" ? t("（今天已停用）") : u.today.paused[i] === "short" ? t("（限流暂停中）") : ""),
-          n,
-          u.budgets[i] ?? null,
-        ] as [string, number, number | null],
-    ),
-    ...u.daily_methods.map(
-      (m) => [`${keyName(m.key)} · ${t("今天")} ${m.method}${pausedNote(m.key, m.method)}`, m.used, m.limit] as [string, number, number | null],
-    ),
-    ...u.monthly.map(
-      (m) => [`${keyName(m.key)} · ${t("本月")} ${m.op}`, m.used, m.limit] as [string, number, number | null],
-    ),
+  const pausedNote = (p: "day" | "short" | null) => (p === "day" ? t("（今天已停用）") : p === "short" ? t("（限流暂停中）") : "");
+  // [label, used, max (null: no limit, undefined: just a count)]
+  type Bar = [string, number, (number | null)?];
+  const groups: { title: string; bars: Bar[] }[] = [
+    {
+      title: `${t("今天合计")} ${u.today.total}`,
+      bars: [
+        [t("网页"), src.web ?? 0],
+        ["MCP / API", (src.mcp ?? 0) + (src.api ?? 0)],
+        u.cron ? [t("后台任务（Demo Key）"), u.cron.used, u.cron.limit] : [t("后台任务"), src.cron ?? 0],
+      ],
+    },
+    ...u.keys.map((k) => ({
+      title: `Key ${k.key + 1} · ${k.type === "demo" ? "Demo" : t("正式")} · ${t("今天")} ${k.today}${pausedNote(k.paused)}`,
+      bars: k.limits.map(
+        (l): Bar => [`${k.type === "demo" ? t("今天") : t("本月")} ${l.name}`.trim() + pausedNote(l.paused), l.used, l.limit],
+      ),
+    })),
   ];
   const days = new Map<string, { total: number; errors: number; ops: Map<string, number> }>();
   for (const r of u.rows) {
@@ -101,22 +92,31 @@ function GoogleUsage() {
     <section>
       <h3>{t("Google 查询额度")}</h3>
       <p className="muted small">
-        {t("按 Google 的太平洋时间计，每天在北京时间约 16:00 / 日本时间约 17:00 重置，每月的额度在每月 1 日重置；主 key 用完再用备用 key。")}
+        {t("按 Google 的太平洋时间计，每天在北京时间约 16:00 / 日本时间约 17:00 重置，每月的额度在每月 1 日重置。先用 Demo Key，再用各个正式 key 剩得最多的免费额度。")}
       </p>
       <div className="usage">
-        <div className="usage-grid">
-          {bars.map(([label, n, max]) => (
-            <div key={label} className="usage-item">
-              <div className="usage-bar">
-                <span style={{ width: max === null ? 0 : `${Math.min(100, (n / Math.max(1, max)) * 100)}%` }} />
-              </div>
-              <div className="small">
-                {label} <b>{n}</b>
-                <span className="muted"> / {max ?? t("不限")}</span>
-              </div>
+        {groups.map((g) => (
+          <div key={g.title}>
+            <div className="small usage-title">
+              <b>{g.title}</b>
             </div>
-          ))}
-        </div>
+            <div className="usage-grid">
+              {g.bars.map(([label, n, max]) => (
+                <div key={label} className="usage-item">
+                  {max !== undefined && (
+                    <div className="usage-bar">
+                      <span style={{ width: max === null ? 0 : `${Math.min(100, (n / Math.max(1, max)) * 100)}%` }} />
+                    </div>
+                  )}
+                  <div className="small">
+                    {label} <b>{n}</b>
+                    {max !== undefined && <span className="muted"> / {max ?? t("不限")}</span>}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        ))}
       </div>
       {days.size > 0 && (
         <div className="small">

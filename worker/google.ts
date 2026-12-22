@@ -3,37 +3,32 @@ import type { Env } from "./env";
 import { HttpError } from "./util";
 
 /*
- * Google Places API budget and accounting.
+ * Google Places API keys, budgets and accounting.
  *
- * Google counts its quotas per Pacific-time day (Demo keys: about 100 calls a day per API) and its
- * free usage per Pacific-time month (billed keys: per SKU, e.g. 1,000 calls a month of Place Details
- * Enterprise and another 1,000 of Text Search Enterprise), so the budgets here do too.
+ * Any number of keys: GOOGLE_MAPS_API_KEY, GOOGLE_MAPS_API_KEY_FALLBACK, then
+ * GOOGLE_MAPS_API_KEY_FALLBACK_2, _3 …  GOOGLE_KEY_TYPES says what each is, in that order,
+ * separated by commas, e.g. "demo, billed":
+ *   demo     a Maps Demo Key: free, about 100 calls a Pacific-time day. Held to 90 a day per method
+ *            unless given: "demo 90" (all calls together), "demo details=50 searchText=90".
+ *   billed   a key with billing: free usage per SKU and Pacific-time month (FREE_MONTHLY), then paid.
+ *            Held to the free usage unless given: "billed enterprise=2000" (each Enterprise SKU),
+ *            "billed details.enterprise=500", 0 = don't use, "billed none" = no limit.
+ * A key without a type is taken as billed, held to the free usage: whatever it is, it costs nothing.
  *
- * Calls are named method.tier: details.enterprise, searchText.pro … (PLACES_SKUS). Before calling,
- * links.ts opens a Gate, which tells for each call which keys may still take it and how much each
- * has left (slots). Ratings can come from either Enterprise SKU, so links.ts picks between them by
- * what is left. Every call is then
+ * Calls are named method.tier: details.enterprise, searchText.pro … (SKUS). Before calling, links.ts
+ * opens a Gate, which lists the keys that may take a call (slots) with what each has left. The order
+ * doesn't depend on the order of the keys (see bySlot): what expires today first, then whichever
+ * free usage has most left, and calls that cost money last. Every call is then
  *   - recorded in `google_usage` (day, entry point, method.tier, key) and logged as one line;
  *   - on 429, that method is paused on that key (Google's quotas are per method), until the end of
  *     the Pacific day when Google says the daily quota is gone, otherwise for 10 minutes;
  *   - on 403 (key disabled or restricted), the whole key is paused until the end of the day.
  *
- * Budgets are per key, in key order (GOOGLE_MAPS_API_KEY, then GOOGLE_MAPS_API_KEY_FALLBACK):
- *   GOOGLE_DAILY_BUDGET    calls a day, keys separated by commas. "90,none" = 90 for the main key,
- *                          no daily limit for the fallback. "details=90 searchText=90" limits each
- *                          method on its own, "150 details=90" both together and one of them. A key
- *                          without an entry takes the last one; empty = 90 for every key.
- *   GOOGLE_MONTHLY_BUDGET  calls a month per SKU, keys separated by ";": "none; enterprise=1000
- *                          pro=5000" = nothing for the main key; the fallback may make 1,000 calls
- *                          of each Enterprise SKU and 5,000 of each Pro SKU. "details.enterprise=500"
- *                          sets one SKU, and 0 turns it off. A key without an entry has no monthly
- *                          limit. searchText.ids (place ids only) is free without limit at Google.
- * The website, MCP and API tokens share what the keys allow (the main key first, then the
- * fallback). The cron may use at most 30 % of each daily limit (a Demo key's day is shared with
- * people), but calls without a daily limit (a billed key within its monthly budget) are open to
- * it: their free usage would otherwise go unused. Token users who are not admins are also held to
- * a number of real Google calls a day each (TOKEN_DAILY_QUOTA's 4th number, default 60; the free
- * ids calls don't count), kept in `google_user_usage` per Pacific day; admins have no personal limit.
+ * The website, MCP and API tokens share what the keys allow. The cron gets at most 30 % of a Demo
+ * key's day (people need the rest) and never makes a paid call, but may use up billed keys' free
+ * usage. Token users who are not admins are also held to a number of real Google calls a day each
+ * (TOKEN_DAILY_QUOTA's 4th number, default 60; the free ids calls don't count), kept in
+ * `google_user_usage` per Pacific day; admins have no personal limit.
  *
  * The entry point (and, for token requests, the caller) comes from an AsyncLocalStorage set for
  * each request / cron run (index.ts, mcp.ts).
@@ -68,7 +63,10 @@ export function setCaller(src: "mcp" | "api", userId: number, admin: boolean) {
   ctx.admin = admin;
 }
 
-export const DEFAULT_BUDGET = 90;
+/** Under a Demo key's 100 a day */
+const DEMO_DAILY = 90;
+/** Google's free usage of a billing account, per SKU and month (searchText.ids has no limit). */
+const FREE_MONTHLY: Record<string, number> = { enterprise: 1000, pro: 5000 };
 const CRON_SHARE = 0.3;
 const DEFAULT_USER_LIMIT = 60;
 const SHORT_PAUSE_MS = 10 * 60_000;
@@ -76,70 +74,86 @@ const SHORT_PAUSE_MS = 10 * 60_000;
 /** null: no limit */
 type Limit = number | null;
 
-const NO_LIMIT = /^(none|no|unlimited|-|∞)$/i;
-
 export type Method = "details" | "searchText";
 const METHODS: Method[] = ["details", "searchText"];
 const methodOf = (op: string) => op.split(".")[0] as Method;
+const tierOf = (op: string) => op.split(".")[1];
 
-/** A key's calls a day: all together, and / or per method. */
-export interface DailyBudget {
+/** The SKUs links.ts calls (method.tier) */
+const SKUS = ["details.enterprise", "searchText.enterprise", "details.pro", "searchText.pro", "searchText.ids"];
+/** The ones that answer with ratings */
+const isRating = (op: string) => tierOf(op) === "enterprise";
+
+interface DemoKey {
+  type: "demo";
+  /** Calls a day: all together, and / or per method */
   total: Limit;
   methods: Partial<Record<Method, number>>;
 }
-
-function parseDaily(entry: string | undefined): DailyBudget | undefined {
-  const out: DailyBudget = { total: null, methods: {} };
-  let given = false;
-  for (const v of (entry ?? "").split(/\s+/).filter(Boolean)) {
-    const m = v.match(/^(?:(\w+)=)?(\d+)$/);
-    if (NO_LIMIT.test(v)) given = true;
-    else if (m && !m[1]) (out.total = Number(m[2])), (given = true);
-    else if (m && METHODS.includes(m[1] as Method)) (out.methods[m[1] as Method] = Number(m[2])), (given = true);
-    else console.warn("GOOGLE_DAILY_BUDGET: ignored", v);
-  }
-  return given ? out : undefined;
+interface BilledKey {
+  type: "billed";
+  /** Calls a month per SKU */
+  month: Record<string, Limit>;
 }
+export type GoogleKey = (DemoKey | BilledKey) & {
+  /** Its place in the list of names: google_usage.key_idx */
+  idx: number;
+  secret: string;
+};
 
-/** Each key's calls a day, in googleKeys() order (GOOGLE_DAILY_BUDGET, e.g. "90,none"). */
-export function dailyBudgets(env: Env, nKeys: number): DailyBudget[] {
-  const given = (env.GOOGLE_DAILY_BUDGET ?? "").split(",").map(parseDaily);
-  const out: DailyBudget[] = [];
-  for (let i = 0; i < nKeys; i++) out.push(given[i] ?? out[i - 1] ?? { total: DEFAULT_BUDGET, methods: {} });
-  return out;
-}
-
-/** What a key's daily limits allow together (null: some method has no limit). */
-function dayTotal(d: DailyBudget): Limit {
-  const each = METHODS.map((m) => d.methods[m]);
-  const sum = each.every((n) => n !== undefined) ? each.reduce((a: number, n) => a + n!, 0) : null;
-  return d.total === null ? sum : sum === null ? d.total : Math.min(d.total, sum);
-}
-
-/** The SKUs links.ts calls (method.tier), for spreading a tier's monthly budget over them. */
-export const PLACES_SKUS = ["details.pro", "details.enterprise", "searchText.ids", "searchText.pro", "searchText.enterprise"];
-/** The ones that answer with ratings */
-const RATING_SKUS = ["details.enterprise", "searchText.enterprise"];
-
-/**
- * Each key's calls a month per SKU (GOOGLE_MONTHLY_BUDGET, e.g. "none; enterprise=1000 pro=5000").
- * "enterprise=1000" gives every Enterprise SKU 1,000 of its own, as Google's free usage does.
- */
-export function monthlyBudgets(env: Env, nKeys: number): Map<string, number>[] {
-  const parts = (env.GOOGLE_MONTHLY_BUDGET ?? "").split(";");
-  return [...Array(nKeys).keys()].map((i) => {
-    const out = new Map<string, number>();
-    const tiers: [string, number][] = [];
-    for (const item of (parts[i] ?? "").split(/[\s,]+/)) {
-      const m = item.match(/^([\w.]+)=(\d+)$/);
-      if (!m) continue;
-      if (m[1].includes(".")) out.set(m[1], Number(m[2]));
-      else tiers.push([m[1], Number(m[2])]);
+/** One entry of GOOGLE_KEY_TYPES. */
+function parseType(entry: string | undefined): DemoKey | BilledKey {
+  const [type = "", ...limits] = (entry ?? "").trim().split(/\s+/);
+  const ignored = (v: string) => console.warn("GOOGLE_KEY_TYPES: ignored", v);
+  const num = (v: string) => (/^\d+$/.test(v) ? Number(v) : NaN);
+  if (type.toLowerCase() === "demo") {
+    const key: DemoKey = { type: "demo", total: null, methods: {} };
+    for (const v of limits) {
+      const [name, n] = v.includes("=") ? v.split("=") : ["", v];
+      if (Number.isNaN(num(n))) ignored(v);
+      else if (!name) key.total = num(n);
+      else if (METHODS.includes(name as Method)) key.methods[name as Method] = num(n);
+      else ignored(v);
     }
-    // A single SKU's own number beats its tier's
-    for (const [tier, n] of tiers) for (const sku of PLACES_SKUS) if (sku.endsWith(`.${tier}`) && !out.has(sku)) out.set(sku, n);
-    return out;
-  });
+    // Google says 100 a day "per API", not whether the methods share it. If they do, it refuses
+    // one of them earlier than this, and the other keys take over.
+    if (key.total === null) key.methods = { details: DEMO_DAILY, searchText: DEMO_DAILY, ...key.methods };
+    return key;
+  }
+  if (type && type.toLowerCase() !== "billed") ignored(type);
+  const month: Record<string, Limit> = Object.fromEntries(SKUS.map((op) => [op, FREE_MONTHLY[tierOf(op)] ?? null]));
+  // A single SKU's own number beats its tier's, in whatever order they are written
+  for (const v of [...limits].sort((a, b) => Number(a.includes(".")) - Number(b.includes(".")))) {
+    const [name, n] = v.split("=");
+    const ops = SKUS.filter((op) => op === name || tierOf(op) === name);
+    if (/^none$/i.test(v)) for (const op of SKUS) month[op] = null;
+    else if (ops.length && /^none$/i.test(n)) for (const op of ops) month[op] = null;
+    else if (ops.length && !Number.isNaN(num(n ?? ""))) for (const op of ops) month[op] = num(n);
+    else ignored(v);
+  }
+  return { type: "billed", month };
+}
+
+const parsedKeys = new WeakMap<Env, GoogleKey[]>();
+
+/** The keys that are set, with their limits. */
+export function googleKeys(env: Env): GoogleKey[] {
+  const known = parsedKeys.get(env);
+  if (known) return known;
+  const secrets: [number, string | undefined][] = [
+    [0, env.GOOGLE_MAPS_API_KEY],
+    [1, env.GOOGLE_MAPS_API_KEY_FALLBACK],
+  ];
+  for (const name of Object.keys(env)) {
+    const n = Number(name.match(/^GOOGLE_MAPS_API_KEY_FALLBACK_(\d+)$/)?.[1]);
+    if (n >= 2) secrets.push([n, (env as unknown as Record<string, string>)[name]]);
+  }
+  const types = (env.GOOGLE_KEY_TYPES ?? "").split(",");
+  const keys = secrets
+    .sort((a, b) => a[0] - b[0])
+    .flatMap(([idx, s]): GoogleKey[] => (s?.trim() ? [{ idx, secret: s.trim(), ...parseType(types[idx]) }] : []));
+  parsedKeys.set(env, keys);
+  return keys;
 }
 
 /** Google calls a day for one token user who is not an admin (null = no personal limit). */
@@ -188,6 +202,14 @@ interface State {
 
 const callsOf = (st: State, i: number, src: "all" | "cron" = "all") => METHODS.reduce((a, m) => a + st.today[i][m][src], 0);
 
+/** A Demo key's daily limits that a call on this method counts against, with today's calls. */
+function dayLimits(k: DemoKey & { idx: number }, st: State, method: Method) {
+  const out: { limit: number; all: number; cron: number }[] = [];
+  if (k.total !== null) out.push({ limit: k.total, all: callsOf(st, k.idx), cron: callsOf(st, k.idx, "cron") });
+  if (k.methods[method] !== undefined) out.push({ limit: k.methods[method], ...st.today[k.idx][method] });
+  return out;
+}
+
 function pauseOf(value: string | undefined, day: string): Pause {
   if (!value) return null;
   if (value === `day:${day}`) return "day";
@@ -195,7 +217,9 @@ function pauseOf(value: string | undefined, day: string): Pause {
   return null;
 }
 
-async function loadState(env: Env, nKeys: number, userId?: number): Promise<State> {
+async function loadState(env: Env, userId?: number): Promise<State> {
+  // Counters are kept by key index, which may have gaps
+  const nKeys = Math.max(-1, ...googleKeys(env).map((k) => k.idx)) + 1;
   const day = ptDay();
   const monthStart = `${day.slice(0, 7)}-01`;
   const [usage, pauses, mine, month] = await env.DB.batch<any>([
@@ -237,72 +261,70 @@ async function loadState(env: Env, nKeys: number, userId?: number): Promise<Stat
 
 /** One key that may take a call now. */
 export interface Slot {
-  /** Index into googleKeys() */
+  /** GoogleKey.idx */
   key: number;
   /** method.tier */
   op: string;
-  /** How many more of these the key's budgets allow (null: no limit) */
+  demo: boolean;
+  /** How many more of these the key's limits allow (null: no limit) */
   left: Limit;
-  /** Counts against a daily limit of the key */
-  daily: boolean;
-  /** Free usage of its own that ratings can't use: to be taken before the other keys */
-  apart: boolean;
+  /** Of those, how many are free usage of a billed key (Infinity for ids searches; 0 on a Demo key) */
+  free: number;
 }
 
-/** The order to try slots in: main key first, except for calls with free usage of their own elsewhere. */
-export const slotOrder = (a: Slot, b: Slot) => Number(b.apart) - Number(a.apart) || a.key - b.key;
+/**
+ * Which slot to try first. A Demo key's calls expire today, but count whatever they ask for: they
+ * go to ratings first, while calls without ratings start with billed keys' free usage of their
+ * own. Paid calls come last, the cheaper Place Details before Text Search. Within a group, the
+ * one with most left, so all free usage gets used evenly; if even, Text Search, keeping Place
+ * Details for lookups that have nothing but an id.
+ */
+export function bySlot(a: Slot, b: Slot): number {
+  const group = (s: Slot) => (s.demo ? 1 : !s.free ? 3 : isRating(s.op) ? 2 : 0);
+  const size = (s: Slot) => (s.demo ? s.left! : s.free);
+  const details = (s: Slot) => Number(methodOf(s.op) === "details");
+  const more = size(b) === size(a) ? 0 : size(b) - size(a);
+  return group(a) - group(b) || more || (group(a) === 3 ? details(b) - details(a) : details(a) - details(b)) || a.key - b.key;
+}
 
 /** What each key can still take, as of when it was opened (one read of the counters). */
 export class Gate {
-  private daily: DailyBudget[];
-  private monthly: Map<string, number>[];
+  private keys: GoogleKey[];
   /** st null: the counters could not be read. Accounting must not take Google down with it. */
   constructor(
     env: Env,
-    private nKeys: number,
     private st: State | null,
     private cron: boolean,
   ) {
-    this.daily = dailyBudgets(env, nKeys);
-    this.monthly = monthlyBudgets(env, nKeys);
+    this.keys = googleKeys(env);
   }
 
-  /** What key i has left for this call, or why it can't take it. */
-  private look(i: number, op: string): { left: Limit; daily: boolean } | "day" | "short" | "month" {
+  /** The key's slot for this call, or why it can't take it. */
+  private look(k: GoogleKey, op: string): Slot | "day" | "short" | "month" {
     const { st } = this;
+    const demo = k.type === "demo";
+    const slot = { key: k.idx, op, demo };
+    if (!st) return { ...slot, left: demo ? 1 : null, free: demo ? 0 : 1 };
     const method = methodOf(op);
-    const d = this.daily[i];
-    const daily = d.total !== null || d.methods[method] !== undefined;
-    if (!st) return { left: null, daily };
-    const paused = st.paused[i] ?? st.pausedMethods[i][method];
+    const paused = st.paused[k.idx] ?? st.pausedMethods[k.idx][method];
     if (paused) return paused;
-    let left = Infinity;
-    const limit = (n: number, all: number, cron: number) => {
-      left = Math.min(left, n - all, this.cron ? Math.floor(n * CRON_SHARE) - cron : Infinity);
-    };
-    if (d.total !== null) limit(d.total, callsOf(st, i), callsOf(st, i, "cron"));
-    if (d.methods[method] !== undefined) limit(d.methods[method], st.today[i][method].all, st.today[i][method].cron);
-    if (left <= 0) return "day";
-    const m = this.monthly[i].get(op);
-    if (m !== undefined) left = Math.min(left, m - (st.monthByKey[i].get(op) ?? 0));
-    if (left <= 0) return "month";
-    return { left: left === Infinity ? null : left, daily };
+    if (k.type === "demo") {
+      const left = Math.min(...dayLimits(k, st, method).map((d) => Math.min(d.limit - d.all, this.cron ? Math.floor(d.limit * CRON_SHARE) - d.cron : Infinity)));
+      return left > 0 ? { ...slot, left, free: 0 } : "day";
+    }
+    const used = st.monthByKey[k.idx].get(op) ?? 0;
+    const cap = k.month[op] ?? Infinity;
+    const free = Math.max(0, Math.min(cap, FREE_MONTHLY[tierOf(op)] ?? Infinity) - used);
+    const left = this.cron ? free : cap - used;
+    return left > 0 ? { ...slot, left: left === Infinity ? null : left, free } : "month";
   }
 
-  /**
-   * The keys that may take one more of this call, main key first. Calls without ratings leave a
-   * daily limit (which every call counts against) to those with: they go first to keys where they
-   * are free usage of their own, i.e. a monthly budget for that SKU, or ids searches.
-   */
+  /** The keys that may take one more of this call, in the order to try them. */
   slots(op: string): Slot[] {
-    return [...Array(this.nKeys).keys()]
-      .flatMap((key): Slot[] => {
-        const r = this.look(key, op);
-        if (typeof r === "string") return [];
-        const apart = !RATING_SKUS.includes(op) && !r.daily && (r.left !== null || op.endsWith(".ids"));
-        return [{ key, op, ...r, apart }];
-      })
-      .sort(slotOrder);
+    return this.keys.flatMap((k) => {
+      const s = this.look(k, op);
+      return typeof s === "string" ? [] : [s];
+    }).sort(bySlot);
   }
 
   /** Has the key been refused for this call since the slots were listed? */
@@ -322,25 +344,25 @@ export class Gate {
   refusal(ops: string[]): GoogleBudgetError {
     if (this.cron) return new GoogleBudgetError(MSG_GOOGLE_CRON);
     if (!this.st) return new GoogleBudgetError(MSG_GOOGLE_PAUSED);
-    const why = [...Array(this.nKeys).keys()].flatMap((i) => ops.map((op) => this.look(i, op)));
+    const why = this.keys.flatMap((k) => ops.map((op) => this.look(k, op)));
     return new GoogleBudgetError(why.includes("short") ? MSG_GOOGLE_PAUSED : why.includes("day") ? MSG_GOOGLE_DAY : MSG_GOOGLE_MONTH);
   }
 }
 
 /** Reads the counters. Throws GoogleBudgetError (HTTP 429) when the token user is at their own limit. */
-export async function openGate(env: Env, nKeys: number): Promise<Gate> {
+export async function openGate(env: Env): Promise<Gate> {
   const ctx = als.getStore();
   const token = ctx?.userId !== undefined && (ctx.src === "mcp" || ctx.src === "api");
   let st: State | null = null;
   try {
-    st = await loadState(env, nKeys, token ? ctx.userId : undefined);
+    st = await loadState(env, token ? ctx.userId : undefined);
   } catch (e) {
     // e.g. a local DB without the migration
     console.warn("google budget unavailable", e);
   }
   const limit = token ? userGoogleLimit(env, !!ctx.admin) : null;
   if (st && limit !== null && st.mine >= limit) throw new GoogleBudgetError(MSG_GOOGLE_USER.replace("{n}", String(limit)));
-  return new Gate(env, nKeys, st, currentSource() === "cron");
+  return new Gate(env, st, currentSource() === "cron");
 }
 
 /** One Places API call made: count it (per request and in D1) and log it. */
@@ -393,77 +415,75 @@ export function isDailyRefusal(status: number, body: string) {
 }
 
 /** Admin view: today's state and the last 7 Pacific days, per entry point / op / key. */
-export async function googleUsageReport(env: Env, nKeys: number) {
+export async function googleUsageReport(env: Env) {
   const since = ptDay(new Date(Date.now() - 6 * 86_400_000));
+  const keys = googleKeys(env);
   const [rows, st] = await Promise.all([
     env.DB.prepare("SELECT day, src, op, key_idx, calls, errors FROM google_usage WHERE day >= ?1 ORDER BY day DESC, calls DESC")
       .bind(since)
       .all<{ day: string; src: Source; op: string; key_idx: number; calls: number; errors: number }>(),
-    loadState(env, nKeys),
+    loadState(env),
   ]);
-  const daily = dailyBudgets(env, nKeys);
-  const totals = daily.map(dayTotal);
-  const monthly = monthlyBudgets(env, nKeys).flatMap((m, key) =>
-    [...m].map(([op, limit]) => ({ key, op, used: st.monthByKey[key].get(op) ?? 0, limit })),
-  );
-  // The cron's share of each daily limit, and its calls that count against one
-  let cron: number | null = null;
-  let cronUsed = 0;
-  daily.forEach((d, i) => {
-    const limited = METHODS.filter((m) => d.total !== null || d.methods[m] !== undefined);
-    if (!limited.length) return;
-    const share = d.total !== null ? Math.floor(dayTotal(d)! * CRON_SHARE) : limited.reduce((a, m) => a + Math.floor(d.methods[m]! * CRON_SHARE), 0);
-    cron = (cron ?? 0) + share;
-    cronUsed += limited.reduce((a, m) => a + st.today[i][m].cron, 0);
-  });
+  // The cron's share of the Demo keys' day, and what it used of it
+  const demo = keys.filter((k) => k.type === "demo");
+  const share = demo.reduce((a, k) => {
+    const each = METHODS.reduce((n, m) => n + Math.floor((k.methods[m] ?? Infinity) * CRON_SHARE), 0);
+    return a + Math.min(each, k.total === null ? Infinity : Math.floor(k.total * CRON_SHARE));
+  }, 0);
   return {
     day: st.day,
     month: st.monthStart.slice(0, 7),
-    keys: nKeys,
-    /** Each key's calls a day (null: no daily limit) */
-    budgets: totals,
-    /** Today's calls against the daily limits set per method */
-    daily_methods: daily.flatMap((d, key) =>
-      METHODS.filter((m) => d.methods[m] !== undefined).map((method) => ({ key, method, used: st.today[key][method].all, limit: d.methods[method]! })),
-    ),
-    /** This month's calls against each monthly SKU budget */
-    monthly,
-    /** null: some key has no daily limit */
-    capacity: totals.every((n) => n !== null) ? totals.reduce((a: number, n) => a + n!, 0) : null,
-    /** cron: its share of the daily limits; cron_used: its calls against them today */
-    shares: { cron, cron_used: cronUsed },
-    today: {
-      total: Object.values(st.bySrc).reduce((a, n) => a + n, 0),
-      by_key: st.today.map((_, i) => callsOf(st, i)),
-      by_src: st.bySrc,
-      paused: st.paused,
-      /** Methods Google refused on a key that is otherwise in use */
-      paused_methods: st.pausedMethods.flatMap((m, key) => METHODS.filter((k) => m[k]).map((method) => ({ key, method, until: m[method]! }))),
-    },
+    keys: keys.map((k) => ({
+      key: k.idx,
+      type: k.type,
+      today: callsOf(st, k.idx),
+      paused: st.paused[k.idx],
+      /** What it is held to: name = method or "" (all calls) per day, or a SKU per month; limit null: none */
+      limits:
+        k.type === "demo"
+          ? [
+              ...(k.total !== null ? [{ name: "", used: callsOf(st, k.idx), limit: k.total as Limit, paused: null as Pause }] : []),
+              ...METHODS.filter((m) => k.methods[m] !== undefined || st.pausedMethods[k.idx][m]).map((m) => ({
+                name: m as string,
+                used: st.today[k.idx][m].all,
+                limit: k.methods[m] ?? k.total,
+                paused: st.pausedMethods[k.idx][m] ?? null,
+              })),
+            ]
+          : SKUS.filter((op) => FREE_MONTHLY[tierOf(op)] !== undefined && k.month[op] !== 0).map((op) => ({
+              name: op,
+              used: st.monthByKey[k.idx].get(op) ?? 0,
+              limit: k.month[op],
+              paused: st.pausedMethods[k.idx][methodOf(op)] ?? null,
+            })),
+    })),
+    /** The cron's calls on Demo keys today, and how many it may make (null: no Demo key) */
+    cron: demo.length ? { used: demo.reduce((a, k) => a + callsOf(st, k.idx, "cron"), 0), limit: share } : null,
+    today: { total: Object.values(st.bySrc).reduce((a, n) => a + n, 0), by_src: st.bySrc },
     rows: rows.results,
   };
 }
 
 /** How many more ratings the keys can still fetch today, from either Enterprise SKU (null: no limit). */
-function siteLeft(env: Env, nKeys: number, st: State): number | null {
-  const gate = new Gate(env, nKeys, st, false);
-  const slots = RATING_SKUS.flatMap((op) => gate.slots(op));
+function siteLeft(env: Env, st: State): number | null {
+  const gate = new Gate(env, st, false);
+  const slots = SKUS.filter(isRating).flatMap((op) => gate.slots(op));
   if (slots.some((s) => s.left === null)) return null;
-  return dailyBudgets(env, nKeys).reduce((sum, d, i) => {
-    const left = slots.filter((s) => s.key === i).reduce((a, s) => a + s.left!, 0);
-    return sum + (d.total === null ? left : Math.min(left, Math.max(0, d.total - callsOf(st, i))));
+  return googleKeys(env).reduce((sum, k) => {
+    const left = slots.filter((s) => s.key === k.idx).reduce((a, s) => a + s.left!, 0);
+    const cap = k.type === "demo" && k.total !== null ? Math.max(0, k.total - callsOf(st, k.idx)) : Infinity;
+    return sum + Math.min(left, cap);
   }, 0);
 }
 
 /** A token user's Google calls today (Pacific day) against their limit and what the site has left. */
-export async function googleUsageFor(env: Env, nKeys: number, userId: number, admin: boolean) {
-  const st = await loadState(env, nKeys, userId);
-  const site = siteLeft(env, nKeys, st);
+export async function googleUsageFor(env: Env, userId: number, admin: boolean) {
+  const st = await loadState(env, userId);
+  const site = siteLeft(env, st);
   const limit = userGoogleLimit(env, admin);
   const mineLeft = limit === null ? null : Math.max(0, limit - st.mine);
-  const day = st.day;
   return {
-    day,
+    day: st.day,
     used: st.mine,
     /** null: no personal limit (admins) */
     limit,

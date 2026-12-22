@@ -62,25 +62,16 @@
     "TOKEN_DAILY_QUOTA": "",
     // Whole site, all tokens together: "calls" per day. Empty = default 20000.
     "TOKEN_GLOBAL_QUOTA": "",
-    // Google Places API budgets per key, in key order (GOOGLE_MAPS_API_KEY, then
-    // GOOGLE_MAPS_API_KEY_FALLBACK), counted on Google's Pacific-time days and months. See README.
-    // Daily, comma-separated: a number (all calls together), "details=90 searchText=90" (each method
-    // on its own) or "none"; a key without an entry takes the last one; empty = 90 for every key
-    // (under a Demo key's 100 a day).
-    // Monthly per SKU, keys separated by ";": "enterprise=1000 pro=5000" gives each Enterprise SKU
-    // (details / searchText) 1,000 calls a month and each Pro SKU 5,000 (Google's free usage for a
-    // billed key); "details.enterprise=500" sets one SKU, 0 turns it off; "none" or no entry = no
-    // monthly limit.
-    // Ratings can come from either Enterprise SKU: the app uses whichever has more left, so both
-    // budgets get used up before a key is out.
-    // Here: the main key is a Demo key; the fallback is a billed key kept within Google's monthly
-    // free usage. Google documents a Demo key's 100 a day "per API" without saying whether Place
-    // Details and Text Search share it, so each gets its own 90: if they do share it, Google
-    // refuses the next call, that method is paused for the day and the fallback takes over.
-    // The website, MCP and API tokens share what the keys allow (the main key first); the cron
-    // gets at most 30 % of each daily limit, and may use keys without one freely.
-    "GOOGLE_DAILY_BUDGET": "details=90 searchText=90, none",
-    "GOOGLE_MONTHLY_BUDGET": "none; enterprise=1000 pro=5000"
+    // What each Google key is, comma-separated, in the order GOOGLE_MAPS_API_KEY,
+    // GOOGLE_MAPS_API_KEY_FALLBACK, GOOGLE_MAPS_API_KEY_FALLBACK_2, _3 … (as many as you like):
+    //   "demo"    a Maps Demo Key (free, about 100 calls a day; held to 90 a day per method)
+    //   "billed"  a key with billing, held to Google's monthly free usage: 1,000 calls of each
+    //             Enterprise SKU and 5,000 of each Pro SKU
+    // Other limits go after the type: "demo 90" (all calls together), "billed enterprise=2000",
+    // "billed details.enterprise=500", 0 = don't use, "billed none" = no limit (paid beyond the
+    // free usage). Empty = billed, held to the free usage. The keys' order doesn't matter for use:
+    // Demo Keys first, then whichever free usage has most left, paid calls last. See README.
+    "GOOGLE_KEY_TYPES": "demo, billed"
   },
   // Burst limits per user (and per IP for unauthenticated MCP calls). Counted per Cloudflare
   // location, so they are approximate. namespace_id must be unique within your account.
@@ -92,6 +83,6 @@
   //   TELEGRAM_CLIENT_SECRET   – from BotFather › Bot Settings › Web Login
   //   TELEGRAM_BOT_TOKEN       – the bot's token, for the group check & approval messages
   //   GOOGLE_MAPS_API_KEY      – Places API (New) key, for Google ratings & search
-  //   GOOGLE_MAPS_API_KEY_FALLBACK – optional second key, used once the first is used up or refused (429/403);
+  //   GOOGLE_MAPS_API_KEY_FALLBACK, GOOGLE_MAPS_API_KEY_FALLBACK_2, _3 … – optional further keys (see GOOGLE_KEY_TYPES);
   //                                a refused key is paused (10 min, or the rest of the day for daily quota)
 }

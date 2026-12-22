@@ -142,22 +142,21 @@ export interface Usage {
   google: { day: string; used: number; limit: number | null; left: number | null } | null;
 }
 
-/** Admin: Google Places API calls per Pacific-time day (see worker/google.ts) */
+/** Admin: Google Places API calls and what each key is held to (see worker/google.ts) */
 export interface GoogleUsage {
   day: string;
-  keys: number;
   month: string;
-  /** Each key's calls a day, in key order (null: no daily limit) */
-  budgets: (number | null)[];
-  /** Today's calls against the daily limits set per method (details / searchText) */
-  daily_methods: { key: number; method: string; used: number; limit: number }[];
-  /** This month's calls against each monthly SKU budget */
-  monthly: { key: number; op: string; used: number; limit: number }[];
-  /** null: some key has no daily limit */
-  capacity: number | null;
-  /** cron: its share of the daily limits; cron_used: its calls against them today */
-  shares: { cron: number | null; cron_used?: number };
-  today: { total: number; by_key: number[]; by_src: Partial<Record<"web" | "mcp" | "api" | "cron", number>>; paused: ("day" | "short" | null)[]; paused_methods: { key: number; method: string; until: "day" | "short" }[] };
+  keys: {
+    key: number;
+    type: "demo" | "billed";
+    today: number;
+    paused: "day" | "short" | null;
+    /** demo: per day, name = method ("" = all calls); billed: per month, name = SKU; limit null: none */
+    limits: { name: string; used: number; limit: number | null; paused: "day" | "short" | null }[];
+  }[];
+  /** The cron's calls on Demo keys today, and how many it may make (null: no Demo key) */
+  cron: { used: number; limit: number } | null;
+  today: { total: number; by_src: Partial<Record<"web" | "mcp" | "api" | "cron", number>> };
   rows: { day: string; src: string; op: string; key_idx: number; calls: number; errors: number }[];
 }
 

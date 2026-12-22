@@ -1,10 +1,10 @@
 import type { Env, User } from "./env";
 import { altKey, needsAlt } from "./alt";
-import { GOOGLE_SKIPPED, classifyLink, distanceM, extractUrl, freshRatings, googleKeys, reresolveGoogle, resolveLinks, type LinkInfo } from "./links";
+import { GOOGLE_SKIPPED, classifyLink, distanceM, extractUrl, freshRatings, reresolveGoogle, resolveLinks, type LinkInfo } from "./links";
 import { HttpError, newId, now, parseVerdict, randomToken, sha256, type Verdict } from "./util";
 import { PREFECTURES, normalizeCity, normalizeText, parseJpAddress, regionOf } from "../shared/jp";
 import { reverseGeocode } from "./geocode";
-import { GoogleBudgetError } from "./google";
+import { GoogleBudgetError, googleKeys } from "./google";
 
 /* Business logic shared by the REST API and the MCP endpoint. */
 

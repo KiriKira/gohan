@@ -98,13 +98,24 @@ npx wrangler login
 3. **Google 评分（推荐）**
    - 在 Google Cloud 启用 **Places API (New)**，建一个只允许 Places API 的 key。
    - `npx wrangler secret put GOOGLE_MAPS_API_KEY`
-   - 可选：`npx wrangler secret put GOOGLE_MAPS_API_KEY_FALLBACK` 放第二个 key。第一个 key 被限流或额度用完时自动换用第二个。Google 的配额按接口算，所以 429 只暂停那个 key 的那个接口（`details` 或 `searchText`）：10 分钟，Google 说是每日额度用完时停到太平洋时间当天结束；403（key 被拒）停整个 key 到当天结束。
-   - 预算按 key 分开设，顺序是 `GOOGLE_MAPS_API_KEY`、`GOOGLE_MAPS_API_KEY_FALLBACK`，都按 Google 的太平洋时间计：
-     - `GOOGLE_DAILY_BUDGET`：每天的次数，key 之间用逗号分开：数字（所有调用合计）、`details=90 searchText=90`（两个接口各算各的）、两者一起（`150 details=90`）或 `none`（不限）。没写的 key 沿用前一个，留空 = 每个 key 合计 90（Demo Key 每天 100 次）。Google 只说 Demo Key 是「每个 API 每天 100 次」，没说 Places 的这两个接口是不是合着算；分开写也没有风险，真是合着算的话，超出的那次会被拒，自动换下一个 key。
-     - `GOOGLE_MONTHLY_BUDGET`：每月每个 SKU 的次数，key 之间用 `;` 分开。`enterprise=1000 pro=5000` 表示每个 Enterprise SKU（`details.enterprise`、`searchText.enterprise`）每月各 1000 次、每个 Pro SKU 各 5000 次，正好是绑了结算的正式 key 每月的免费额度；也可以单独写 `details.enterprise=500`，写 0 就是不用这个 SKU。`none` 或没写 = 不按月限制（超出免费额度会按 Google 的价格计费）。只查店铺 ID 的 `searchText.ids` 在 Google 那边不限量也不收费，不用设。
-     - 例：主 key 是 Demo Key、备用 key 是正式 key，只想用免费额度：`GOOGLE_DAILY_BUDGET="details=90 searchText=90, none"`、`GOOGLE_MONTHLY_BUDGET="none; enterprise=1000 pro=5000"`（本仓库 `wrangler.jsonc` 就是这样，按你自己的 key 改）。只有一个正式 key：`GOOGLE_DAILY_BUDGET="none"`、`GOOGLE_MONTHLY_BUDGET="enterprise=1000 pro=5000"`。两个 Demo Key：留空。
-     - 评分怎么查：Place Details 和 Text Search 是两个 SKU，免费额度各算各的，都能拿到评分，所以两边会轮着用到完。有不限量的 key 时先用免费的 `searchText.ids` 找到店铺 ID（找不到、或店已经在清单里，就不花付费的调用），再从主 key 开始，在 `details.enterprise` 和 `searchText.enterprise` 里挑剩得多的那个问；都不限量时用便宜的 Place Details。不带评分的查询（搜索框、预览）优先用设了月度预算的 key 的 Pro 额度，不占 Demo Key 当天的次数。只有按天计次的 key（如 Demo Key）时一次 Text Search 直接拿全。两边的 Enterprise 都用完后退到 Pro 字段：店照样能存（店名、地址、坐标、店铺 ID），评分由 Cron 之后补上。
-     - Google 的免费额度按结算账号算，同一个结算账号下的其他项目也会用掉它；计数按 key 的位置，月中换了 key 也接着算。网页、MCP、API 令牌共用这些额度（先用主 key，用完换备用 key），Cron 最多用每个每日上限的 30 %（Demo Key 的当天额度要留给人用），没有每日上限的 key（在月度预算内）它可以随便用，免得免费额度白白浪费；非管理员的令牌每人每天最多 60 次真实的 Google 调用（`TOKEN_DAILY_QUOTA` 第 4 个数），管理员不设个人上限。管理员在 设置 › Google 查询额度 里能看到每个 key 当天和本月各 SKU 的用量，以及最近 7 天按入口（网页 / MCP / API / Cron）、接口和 SKU（`details.enterprise`、`searchText.pro` …）、key 分开的调用数；每次调用在 Workers 日志里还有一行 `places call`。
+   - 可选：再放几把 key，数量不限：`GOOGLE_MAPS_API_KEY_FALLBACK`、`GOOGLE_MAPS_API_KEY_FALLBACK_2`、`GOOGLE_MAPS_API_KEY_FALLBACK_3` …
+   - 在 `wrangler.jsonc` 的 `GOOGLE_KEY_TYPES` 里按上面的顺序写明每把是什么，逗号分开，例如 `"demo, billed"`（本仓库的设置，按你自己的 key 改）：
+
+     | 写法 | 是什么 | 上限 |
+     | --- | --- | --- |
+     | `demo` | [Maps Demo Key](https://developers.google.com/maps/demo-key)，免费，每天约 100 次 | 两个接口每天各 90 次 |
+     | `demo 90` / `demo details=50` | 同上 | 每天合计 90 次 / 单独改某个接口 |
+     | `billed` | 绑了结算的正式 key | Google 的每月免费额度：每个 Enterprise SKU 1000 次、每个 Pro SKU 5000 次，不会产生费用 |
+     | `billed enterprise=2000` | 同上 | 自己定：`enterprise=`、`pro=` 管一类，`details.enterprise=` 这样管一个 SKU，`0` = 不用 |
+     | `billed none` | 同上 | 不限，超出免费额度按 Google 的价格计费 |
+
+     没写类型的 key 当作 `billed`，也就是不管它是什么都不会产生费用。
+   - 用哪把跟顺序无关：先用 Demo Key（当天不用就作废），再用各把正式 key 里剩得最多的那份免费额度，要付费的调用排在最后（先用便宜的 Place Details）。Google 只说 Demo Key 是「每个 API 每天 100 次」，没说 Places 的两个接口是不是合着算；真是合着算的话，超出的那次会被拒，自动换别的 key。
+   - 免费额度按结算账号算：同一个结算账号下放两把 key 不会多出额度，要自己把上限分开（比如各写 `billed enterprise=500 pro=2500`），否则会超出免费额度；账号下的其他项目也会用掉它。Google 的条款不允许为了躲费用而多开账号。
+   - 评分怎么查：Place Details 和 Text Search 是两个 SKU，免费额度各算各的，都能拿到评分，两边都会用到。有正式 key 时先用不限量的 `searchText.ids` 找到店铺 ID（找不到、或店已经在清单里，就不花评分额度）；只有 Demo Key 时一次 Text Search 直接拿全。不带评分的查询（搜索框、预览）优先用正式 key 的 Pro 免费额度，不占 Demo Key 当天的次数。Enterprise 都用完后退到 Pro 字段：店照样能存（店名、地址、坐标、店铺 ID），评分由 Cron 之后补上。
+   - key 被拒时：Google 的配额按接口算，429 只暂停那把 key 的那个接口（10 分钟；Google 说是每日额度用完时停到太平洋时间当天结束），403 停整把 key 到当天结束。
+   - 网页、MCP、API 令牌共用这些额度。Cron 最多用 Demo Key 当天的 30 %（其余留给人用），正式 key 的免费额度可以随便用，但从不做付费调用。非管理员的令牌每人每天最多 60 次真实的 Google 调用（`TOKEN_DAILY_QUOTA` 第 4 个数），管理员不设个人上限。
+   - 计数按 key 的位置、按太平洋时间的天和月，换了 key 也接着算。管理员在 设置 › Google 查询额度 里能看到每把 key 的用量，以及最近 7 天按接口和 SKU 分开的调用数；每次调用在 Workers 日志里还有一行 `places call`。
    - 没有 key 也能用：仍会从链接里解析店名和坐标，只是没有 Google 评分和搜索。
 
 4. **上线**
@@ -144,10 +155,11 @@ npx wrangler login
 | `ADMIN_TELEGRAM_IDS` | 站长（始终是管理员，可以用 MCP 设置其他管理员），逗号分隔 |
 | `VIEW_MODE` | `members`（仅成员可看）或 `public`，网页里改过后以网页为准 |
 | `DEV_LOGIN` | 仅本地开发用，线上保持空 |
+| `GOOGLE_KEY_TYPES` | 每把 Google key 是 `demo` 还是 `billed`（可带自定上限），按 key 的顺序用逗号分开，见上面的「Google 评分」 |
 | `TOKEN_DAILY_QUOTA` | 每人每天令牌额度 `调用,写入,照片,Google`，留空 = `1000,300,200,60`；前三项管理员是 3 倍；Google 是非管理员每个太平洋日的真实 Google 调用次数，管理员不限 |
 | `TOKEN_GLOBAL_QUOTA` | 全站每天令牌调用次数，留空 = `20000` |
 
-Secrets（`npx wrangler secret put <名字>`）：`TELEGRAM_CLIENT_SECRET`、`TELEGRAM_BOT_TOKEN`、`GOOGLE_MAPS_API_KEY`、`GOOGLE_MAPS_API_KEY_FALLBACK`（都可选）。
+Secrets（`npx wrangler secret put <名字>`）：`TELEGRAM_CLIENT_SECRET`、`TELEGRAM_BOT_TOKEN`、`GOOGLE_MAPS_API_KEY`、`GOOGLE_MAPS_API_KEY_FALLBACK`（、`_2`、`_3` …）（都可选）。
 
 ### 自动部署（Workers Builds）
 
@@ -195,7 +207,7 @@ claude mcp add --transport http gohan https://<你的域名>/mcp --header "Autho
 | D1 每天 500 万行读 / 10 万行写 | 店铺列表按数据版本缓存在 Worker 内存里，重复搜索只读 1 行；每次计量只写 1 行；令牌的“上次使用时间”最多 10 分钟写一次；每人每天最多 300 次写入 |
 | R2 每月 100 万次写、10 GB 存储 | 每人每天最多 200 张照片；3 天没用上的上传自动清理；建议 agent 先把图缩到 2000 px 左右并转成 AVIF |
 | Browser Run 每天 10 分钟浏览器时间、每 10 秒 1 次 | 食べログ 拒绝 Workers 直接抓取（403），所以用 Browser Run 打开页面（关掉 JS 和图片，约 2 秒/页）。用量记在 D1，每天到 8 分钟就停；Cron 刷新只用前 4 分钟，给手动加店留余量。调用之间自动间隔 10 秒、撞到 429 重试一次；食べログ 页面、搜索结果和短链接展开结果都放进 Cache API（预览和真正添加只抓一次） |
-| Google Places API 的额度和计费 | 全站每日预算（见上面的 `GOOGLE_DAILY_BUDGET`），用完后不再调用 Google，提示第二天再来；令牌的 Google 查询只按真正调了 Google 的次数计（命中缓存、被拦下的不算；非管理员每人每天 60 次，管理员不限）；网页上的查询每人每分钟最多 15 次。Google 评分每 30 天刷新一次（Cron 每小时最多 1 家），食べログ 仍然 6 天；搜索框只列候选、不取评分（Pro SKU 而不是 Enterprise），评分在真正添加时查一次；Places 结果在 Cache API 里留 1 小时，预览和添加只查一次；链接对应哪家 Google 店铺记在 D1（`google_matches`，只存店铺 ID，180 天），同一个链接以后再用不用重搜；已经在清单里的店直接用现有数据；MCP 的 `lookup_link` 不查 Google 评分 |
+| Google Places API 的额度和计费 | 每把 key 都有上限（见上面的 `GOOGLE_KEY_TYPES`），用完后不再调用 Google，提示什么时候恢复；令牌的 Google 查询只按真正调了 Google 的次数计（命中缓存、被拦下的不算；非管理员每人每天 60 次，管理员不限）；网页上的查询每人每分钟最多 15 次。Google 评分每 30 天刷新一次（Cron 每小时最多 1 家），食べログ 仍然 6 天；搜索框只列候选、不取评分（Pro SKU 而不是 Enterprise），评分在真正添加时查一次；Places 结果在 Cache API 里留 1 小时，预览和添加只查一次；链接对应哪家 Google 店铺记在 D1（`google_matches`，只存店铺 ID，180 天），同一个链接以后再用不用重搜；已经在清单里的店直接用现有数据；MCP 的 `lookup_link` 不查 Google 评分 |
 
 另有每分钟的突发限制（Cloudflare Rate Limiting 绑定，按机房计数，所以只是近似值）：每人每分钟 60 次请求、15 次写入，带 `Authorization` 头的请求每个 IP 每分钟 60 次（有人拿瞎编的令牌狂刷时，超出部分在查库之前就被挡掉）。如果部署时 Cloudflare 提示不支持 `ratelimits`，删掉 `wrangler.jsonc` 里这一段即可，每日额度照常生效。
 
