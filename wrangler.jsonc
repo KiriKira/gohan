@@ -64,16 +64,22 @@
     "TOKEN_GLOBAL_QUOTA": "",
     // Google Places API budgets per key, in key order (GOOGLE_MAPS_API_KEY, then
     // GOOGLE_MAPS_API_KEY_FALLBACK), counted on Google's Pacific-time days and months. See README.
-    // Daily, comma-separated: a number or "none"; a key without an entry takes the last one;
-    // empty = 90 for every key (under a Demo key's 100 a day).
+    // Daily, comma-separated: a number (all calls together), "details=90 searchText=90" (each method
+    // on its own) or "none"; a key without an entry takes the last one; empty = 90 for every key
+    // (under a Demo key's 100 a day).
     // Monthly per SKU, keys separated by ";": "enterprise=1000 pro=5000" gives each Enterprise SKU
     // (details / searchText) 1,000 calls a month and each Pro SKU 5,000 (Google's free usage for a
-    // billed key); "none" or no entry = no monthly limit.
-    // Here: the main key is a Demo key (90 a day); the fallback is a billed key kept within
-    // Google's monthly free usage. The website, MCP and API tokens share what the keys allow (the
-    // main key first); the cron gets at most 30 % of the keys with a daily budget, and may use
-    // keys without one (within their monthly budget) freely.
-    "GOOGLE_DAILY_BUDGET": "90,none",
+    // billed key); "details.enterprise=500" sets one SKU, 0 turns it off; "none" or no entry = no
+    // monthly limit.
+    // Ratings can come from either Enterprise SKU: the app uses whichever has more left, so both
+    // budgets get used up before a key is out.
+    // Here: the main key is a Demo key; the fallback is a billed key kept within Google's monthly
+    // free usage. Google documents a Demo key's 100 a day "per API" without saying whether Place
+    // Details and Text Search share it, so each gets its own 90: if they do share it, Google
+    // refuses the next call, that method is paused for the day and the fallback takes over.
+    // The website, MCP and API tokens share what the keys allow (the main key first); the cron
+    // gets at most 30 % of each daily limit, and may use keys without one freely.
+    "GOOGLE_DAILY_BUDGET": "details=90 searchText=90, none",
     "GOOGLE_MONTHLY_BUDGET": "none; enterprise=1000 pro=5000"
   },
   // Burst limits per user (and per IP for unauthenticated MCP calls). Counted per Cloudflare

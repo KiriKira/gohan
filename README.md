@@ -98,12 +98,13 @@ npx wrangler login
 3. **Google 评分（推荐）**
    - 在 Google Cloud 启用 **Places API (New)**，建一个只允许 Places API 的 key。
    - `npx wrangler secret put GOOGLE_MAPS_API_KEY`
-   - 可选：`npx wrangler secret put GOOGLE_MAPS_API_KEY_FALLBACK` 放第二个 key。第一个 key 被限流或额度用完（429/403）时自动换用第二个；被拒的 key 暂停 10 分钟，Google 说是每日额度用完（或 key 被拒，403）时停到太平洋时间当天结束。
+   - 可选：`npx wrangler secret put GOOGLE_MAPS_API_KEY_FALLBACK` 放第二个 key。第一个 key 被限流或额度用完时自动换用第二个。Google 的配额按接口算，所以 429 只暂停那个 key 的那个接口（`details` 或 `searchText`）：10 分钟，Google 说是每日额度用完时停到太平洋时间当天结束；403（key 被拒）停整个 key 到当天结束。
    - 预算按 key 分开设，顺序是 `GOOGLE_MAPS_API_KEY`、`GOOGLE_MAPS_API_KEY_FALLBACK`，都按 Google 的太平洋时间计：
-     - `GOOGLE_DAILY_BUDGET`：每天的次数，逗号分开，数字或 `none`（不限）。没写的 key 沿用最后一个数，留空 = 每个 key 90（Demo Key 每天 100 次）。
-     - `GOOGLE_MONTHLY_BUDGET`：每月每个 SKU 的次数，key 之间用 `;` 分开。`enterprise=1000 pro=5000` 表示每个 Enterprise SKU（`details.enterprise`、`searchText.enterprise`）每月各 1000 次、每个 Pro SKU 各 5000 次，正好是绑了结算的正式 key 每月的免费额度；也可以单独写 `details.enterprise=500`。`none` 或没写 = 不按月限制。
-     - 例：主 key 是 Demo Key、备用 key 是正式 key，只想用免费额度：`GOOGLE_DAILY_BUDGET="90,none"`、`GOOGLE_MONTHLY_BUDGET="none; enterprise=1000 pro=5000"`（本仓库 `wrangler.jsonc` 就是这样，按你自己的 key 改）。只有一个正式 key：`GOOGLE_DAILY_BUDGET="none"`、`GOOGLE_MONTHLY_BUDGET="enterprise=1000 pro=5000"`。两个 Demo Key：留空。
-     - Google 的免费额度按结算账号算，同一个结算账号下的其他项目也会用掉它；计数按 key 的位置，月中换了 key 也接着算。网页、MCP、API 令牌共用这些额度（先用主 key，用完换备用 key），Cron 在有每日上限的 key 上最多用合计的 30 %（Demo Key 的当天额度要留给人用），没有每日上限的 key（在月度预算内）它可以随便用，免得免费额度白白浪费；非管理员的令牌每人每天最多 60 次真实的 Google 调用（`TOKEN_DAILY_QUOTA` 第 4 个数），管理员不设个人上限。管理员在 设置 › Google 查询额度 里能看到每个 key 当天和本月各 SKU 的用量，以及最近 7 天按入口（网页 / MCP / API / Cron）、接口和 SKU（`details.enterprise`、`searchText.pro` …）、key 分开的调用数；每次调用在 Workers 日志里还有一行 `places call`。
+     - `GOOGLE_DAILY_BUDGET`：每天的次数，key 之间用逗号分开：数字（所有调用合计）、`details=90 searchText=90`（两个接口各算各的）、两者一起（`150 details=90`）或 `none`（不限）。没写的 key 沿用前一个，留空 = 每个 key 合计 90（Demo Key 每天 100 次）。Google 只说 Demo Key 是「每个 API 每天 100 次」，没说 Places 的这两个接口是不是合着算；分开写也没有风险，真是合着算的话，超出的那次会被拒，自动换下一个 key。
+     - `GOOGLE_MONTHLY_BUDGET`：每月每个 SKU 的次数，key 之间用 `;` 分开。`enterprise=1000 pro=5000` 表示每个 Enterprise SKU（`details.enterprise`、`searchText.enterprise`）每月各 1000 次、每个 Pro SKU 各 5000 次，正好是绑了结算的正式 key 每月的免费额度；也可以单独写 `details.enterprise=500`，写 0 就是不用这个 SKU。`none` 或没写 = 不按月限制（超出免费额度会按 Google 的价格计费）。只查店铺 ID 的 `searchText.ids` 在 Google 那边不限量也不收费，不用设。
+     - 例：主 key 是 Demo Key、备用 key 是正式 key，只想用免费额度：`GOOGLE_DAILY_BUDGET="details=90 searchText=90, none"`、`GOOGLE_MONTHLY_BUDGET="none; enterprise=1000 pro=5000"`（本仓库 `wrangler.jsonc` 就是这样，按你自己的 key 改）。只有一个正式 key：`GOOGLE_DAILY_BUDGET="none"`、`GOOGLE_MONTHLY_BUDGET="enterprise=1000 pro=5000"`。两个 Demo Key：留空。
+     - 评分怎么查：Place Details 和 Text Search 是两个 SKU，免费额度各算各的，都能拿到评分，所以两边会轮着用到完。有不限量的 key 时先用免费的 `searchText.ids` 找到店铺 ID（找不到、或店已经在清单里，就不花付费的调用），再从主 key 开始，在 `details.enterprise` 和 `searchText.enterprise` 里挑剩得多的那个问；都不限量时用便宜的 Place Details。不带评分的查询（搜索框、预览）优先用设了月度预算的 key 的 Pro 额度，不占 Demo Key 当天的次数。只有按天计次的 key（如 Demo Key）时一次 Text Search 直接拿全。两边的 Enterprise 都用完后退到 Pro 字段：店照样能存（店名、地址、坐标、店铺 ID），评分由 Cron 之后补上。
+     - Google 的免费额度按结算账号算，同一个结算账号下的其他项目也会用掉它；计数按 key 的位置，月中换了 key 也接着算。网页、MCP、API 令牌共用这些额度（先用主 key，用完换备用 key），Cron 最多用每个每日上限的 30 %（Demo Key 的当天额度要留给人用），没有每日上限的 key（在月度预算内）它可以随便用，免得免费额度白白浪费；非管理员的令牌每人每天最多 60 次真实的 Google 调用（`TOKEN_DAILY_QUOTA` 第 4 个数），管理员不设个人上限。管理员在 设置 › Google 查询额度 里能看到每个 key 当天和本月各 SKU 的用量，以及最近 7 天按入口（网页 / MCP / API / Cron）、接口和 SKU（`details.enterprise`、`searchText.pro` …）、key 分开的调用数；每次调用在 Workers 日志里还有一行 `places call`。
    - 没有 key 也能用：仍会从链接里解析店名和坐标，只是没有 Google 评分和搜索。
 
 4. **上线**
@@ -173,7 +174,7 @@ claude mcp add --transport http gohan https://<你的域名>/mcp --header "Autho
 | 工具 | 用途 |
 | --- | --- |
 | `search_places` / `get_place` | 搜店（结果带链接、坐标和评分，`can_edit` 表示你能不能改这家店；清单长时用 `offset` / `next_offset` 翻页）、看一家店大家的点评（`mine: true` 是你自己的帖子）。写操作返回保存后的店铺摘要，不带点评 |
-| `lookup_link` / `search_google_places` | 预览 Google / 食べログ 链接，或在 Google 上搜店 |
+| `lookup_link` / `search_google_places` | 预览 Google / 食べログ 链接（不查 Google 评分），或在 Google 上搜店 |
 | `add_place` / `update_place` | 加店（`want: true` 同时加到想吃）；修改店铺信息（只限添加者和管理员） |
 | `set_want` | 把店加到 / 移出自己的想吃清单；`search_places` 带 `wanted: true` 列出想吃清单 |
 | `upload_photos` | 拿一个 30 分钟有效的一次性上传链接，agent 用 `curl -F file=@a.jpg <链接>` 直接传本地图片，返回 `photo_ids` |
@@ -190,11 +191,11 @@ claude mcp add --transport http gohan https://<你的域名>/mcp --header "Autho
 | 免费额度 | 对应的设计 |
 | --- | --- |
 | Workers 每天 10 万次请求 | 全站令牌请求每天最多 2 万次，给网页留出 8 成；每人每天 1000 次调用（管理员 3 倍，下同） |
-| 每次请求 10 ms CPU、50 个外部子请求 | 图片走一次性上传链接直接 `curl`，不在 JSON 里传大段 base64（base64 每次最多 6 张、每张约 1.5 MB，整个请求不超过 6 MB）；agent / 脚本上传的图服务器不会再压缩，所以每张上限 2 MB（网页上传在浏览器里压成 AVIF，上限 12 MB）；每次最多 6 个图片 URL；MCP 请求体上限 6 MB、批量最多 10 条；Cron 每小时只刷新 4 家食べログ、1 家 Google |
+| 每次请求 10 ms CPU、50 个外部子请求 | 图片走一次性上传链接直接 `curl`，不在 JSON 里传大段 base64（base64 每次最多 6 张、每张约 1.5 MB，整个请求不超过 6 MB）；agent / 脚本上传的图服务器不会再压缩，所以每张上限 2 MB（网页上传在浏览器里压成 AVIF，上限 12 MB）；每次最多 6 个图片 URL；MCP 请求体上限 6 MB、批量最多 10 条；Cron 每小时只刷新 4 家食べログ、1 家 Google（还没拿到过评分的另外最多 6 家） |
 | D1 每天 500 万行读 / 10 万行写 | 店铺列表按数据版本缓存在 Worker 内存里，重复搜索只读 1 行；每次计量只写 1 行；令牌的“上次使用时间”最多 10 分钟写一次；每人每天最多 300 次写入 |
 | R2 每月 100 万次写、10 GB 存储 | 每人每天最多 200 张照片；3 天没用上的上传自动清理；建议 agent 先把图缩到 2000 px 左右并转成 AVIF |
 | Browser Run 每天 10 分钟浏览器时间、每 10 秒 1 次 | 食べログ 拒绝 Workers 直接抓取（403），所以用 Browser Run 打开页面（关掉 JS 和图片，约 2 秒/页）。用量记在 D1，每天到 8 分钟就停；Cron 刷新只用前 4 分钟，给手动加店留余量。调用之间自动间隔 10 秒、撞到 429 重试一次；食べログ 页面、搜索结果和短链接展开结果都放进 Cache API（预览和真正添加只抓一次） |
-| Google Places API 的额度和计费 | 全站每日预算（见上面的 `GOOGLE_DAILY_BUDGET`），用完后不再调用 Google，提示第二天再来；令牌的 Google 查询只按真正调了 Google 的次数计（命中缓存、被拦下的不算；非管理员每人每天 60 次，管理员不限）；网页上的查询每人每分钟最多 15 次。Google 评分每 30 天刷新一次（Cron 每小时最多 1 家），食べログ 仍然 6 天；搜索框只列候选、不取评分（Pro SKU 而不是 Enterprise），评分在真正添加时查一次；Places 结果在 Cache API 里留 1 小时，预览和添加只查一次 |
+| Google Places API 的额度和计费 | 全站每日预算（见上面的 `GOOGLE_DAILY_BUDGET`），用完后不再调用 Google，提示第二天再来；令牌的 Google 查询只按真正调了 Google 的次数计（命中缓存、被拦下的不算；非管理员每人每天 60 次，管理员不限）；网页上的查询每人每分钟最多 15 次。Google 评分每 30 天刷新一次（Cron 每小时最多 1 家），食べログ 仍然 6 天；搜索框只列候选、不取评分（Pro SKU 而不是 Enterprise），评分在真正添加时查一次；Places 结果在 Cache API 里留 1 小时，预览和添加只查一次；链接对应哪家 Google 店铺记在 D1（`google_matches`，只存店铺 ID，180 天），同一个链接以后再用不用重搜；已经在清单里的店直接用现有数据；MCP 的 `lookup_link` 不查 Google 评分 |
 
 另有每分钟的突发限制（Cloudflare Rate Limiting 绑定，按机房计数，所以只是近似值）：每人每分钟 60 次请求、15 次写入，带 `Authorization` 头的请求每个 IP 每分钟 60 次（有人拿瞎编的令牌狂刷时，超出部分在查库之前就被挡掉）。如果部署时 Cloudflare 提示不支持 `ratelimits`，删掉 `wrangler.jsonc` 里这一段即可，每日额度照常生效。
 
@@ -289,6 +290,6 @@ migrations/    D1 schema
 - 食べログ 没有公开 API，评分靠解析店铺页面。它会对 Cloudflare 的直接请求返回 403，所以 Worker 先直连、失败后用 Browser Run（`browser` 绑定，免费版可用，无需额外配置）。浏览器额度用完、被限流或页面改版时，会保留上一次的评分并稍后重试。
 - 只贴 Google 链接时，会用 Places API 给出的店名去搜 食べログ（一次搜索页，搜索结果里已经有评分），名字互相包含才算同一家；连锁店有多家分店时，按 Google 地址里的町名 / 区名（如「上野」→「上野広小路店」「上野御徒町駅」）挑，还分不清就把候选列出来让人选。只贴 食べログ 时反过来，在店铺坐标 300 m 内搜 Google。
 - Google 链接支持：浏览器地址栏里的 `google.com/maps/place/店名/@纬度,经度…`、App「分享」得到的 `maps.app.goo.gl/…`、`?q=店名` / `?query=…&query_place_id=…` 这类链接。短链接先由 Worker 带浏览器导航头展开，Google 不给跳转时再用 Browser Run 打开取最终地址。Worker 只展开短链接，不会去加载 Google Maps 页面本身（Google 会把数据中心来的请求跳到同意页 / 验证页），店名和坐标直接从链接里读，再用 Places API 搜索拿到评分。`?cid=` 链接里没有店名：添加时用填的店名、编辑时用店铺现有的名字和坐标去搜，只认 cid 完全一致的结果。
-- 不管贴的是哪种 Google 链接，解析到 Google 店铺后一律存成官方的统一格式 `https://www.google.com/maps/search/?api=1&query=店名&query_place_id=…`（网页和 App 都能直接打开那家店）。解析失败时先存原链接；之后每小时的 Cron（每次最多 20 家，只调 Google API、不占 Browser Run，失败的 7 天后再试）或点「刷新评分」会用店名和坐标再解析一次（离店铺超过 500 米、或已属于别的店的结果不要），成功后换成统一格式。食べログ 链接一律存成店铺首页 `https://tabelog.com/…/数字/`。
+- 不管贴的是哪种 Google 链接，解析到 Google 店铺后一律存成官方的统一格式 `https://www.google.com/maps/search/?api=1&query=店名&query_place_id=…`（网页和 App 都能直接打开那家店）。解析失败时先存原链接；之后每小时的 Cron（每次最多 8 家，只调 Google API、不占 Browser Run，失败的 7 天后再试）或点「刷新评分」会用店名和坐标再解析一次（离店铺超过 500 米、或已属于别的店的结果不要），成功后换成统一格式。食べログ 链接一律存成店铺首页 `https://tabelog.com/…/数字/`。
 - 评分刷新是每小时一次 Cron，每次刷新最旧的 4 家（6 天以内刷新过的跳过），一天最多覆盖约 96 家。
 - 店铺的都道府県 / 市区町村 优先从 Google、食べログ 或地址里解析，都没有时才用 OpenStreetMap Nominatim 按坐标反查（每秒最多 1 次）。旧数据会在 Cron 和首页加载时逐步自动补全。

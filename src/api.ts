@@ -149,13 +149,15 @@ export interface GoogleUsage {
   month: string;
   /** Each key's calls a day, in key order (null: no daily limit) */
   budgets: (number | null)[];
+  /** Today's calls against the daily limits set per method (details / searchText) */
+  daily_methods: { key: number; method: string; used: number; limit: number }[];
   /** This month's calls against each monthly SKU budget */
   monthly: { key: number; op: string; used: number; limit: number }[];
   /** null: some key has no daily limit */
   capacity: number | null;
-  /** cron: its share of the keys with a daily budget; cron_used: its calls on those keys today */
+  /** cron: its share of the daily limits; cron_used: its calls against them today */
   shares: { cron: number | null; cron_used?: number };
-  today: { total: number; by_key: number[]; by_src: Partial<Record<"web" | "mcp" | "api" | "cron", number>>; paused: ("day" | "short" | null)[] };
+  today: { total: number; by_key: number[]; by_src: Partial<Record<"web" | "mcp" | "api" | "cron", number>>; paused: ("day" | "short" | null)[]; paused_methods: { key: number; method: string; until: "day" | "short" }[] };
   rows: { day: string; src: string; op: string; key_idx: number; calls: number; errors: number }[];
 }
 

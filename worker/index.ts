@@ -293,7 +293,7 @@ api.get("/search", requireUser, async (c) => {
   const lat = Number(c.req.query("lat"));
   const lng = Number(c.req.query("lng"));
   const near = Number.isFinite(lat) && Number.isFinite(lng) && c.req.query("lat") ? { lat, lng, radius: 3000 } : undefined;
-  return c.json({ results: await googleSearch(c.env, q, near, 6, "lite") });
+  return c.json({ results: await googleSearch(c.env, q, near, 6) });
 });
 
 api.post("/photos", requireUser, async (c) => {
@@ -393,7 +393,7 @@ export default {
           await feedCron(env, await backfillAlts(env, BROWSER_CRON_MS));
         }),
         backfillAreas(env, 3),
-        backfillGooglePlaceIds(env, 12),
+        backfillGooglePlaceIds(env, 8),
         cleanup(env),
       ])).catch((e) => console.error("cron", e)),
     );

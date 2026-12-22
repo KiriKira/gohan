@@ -1,6 +1,6 @@
 import type { Env } from "./env";
 import { normalizeCity, parseJpAddress } from "../shared/jp";
-import { GoogleBudgetError, MSG_GOOGLE_DAY, MSG_GOOGLE_PAUSED, currentSource, gate, isDailyRefusal, pauseKey, recordCall } from "./google";
+import { GoogleBudgetError, currentSource, isDailyRefusal, openGate, pauseKey, recordCall, slotOrder, type Gate, type Method, type Slot } from "./google";
 
 /*
  * Turns Google Maps / Tabelog links into place info + public ratings.
@@ -201,28 +201,24 @@ export function parseGoogleUrl(url: string) {
 // ---------- Google Places API (New) ----------
 
 /*
- * Field masks decide the SKU (and Google's price): rating / userRatingCount make any call
- * "Enterprise". Lookups that save a place need them; the search box only lists candidates,
- * so it asks for the "Pro" fields alone and the rating is fetched once, when the place is added.
+ * The field mask decides the SKU a call is billed as, by its most expensive field:
+ *   ids         the place id alone. Text Search for ids is free without limit at Google.
+ *   pro         name, address, location …: enough to list and preview places.
+ *   enterprise  the same plus rating / userRatingCount: for saving a place and refreshing it.
+ *
+ * Place Details and Text Search are separate SKUs with free usage of their own, and either can
+ * answer with ratings. So a lookup first finds the place id (from the link, an earlier match, or
+ * a free ids search), then asks whichever of the two has more left on the first key that can take
+ * it, and moves on to the other SKU and the next key when one is used up or refused: see
+ * matchPlace() and placeById(). What each key may take comes from its budgets (google.ts).
  */
-const PLACE_FIELDS = [
-  "id",
-  "displayName",
-  "formattedAddress",
-  "location",
-  "rating",
-  "userRatingCount",
-  "googleMapsUri",
-  "primaryTypeDisplayName",
-  "addressComponents",
-];
-const LITE_FIELDS = PLACE_FIELDS.filter((f) => f !== "rating" && f !== "userRatingCount");
-const ENTERPRISE_FIELDS = new Set(["rating", "userRatingCount"]);
-
-/** "enterprise" or "pro": what the field mask is billed as (for the logs and google_usage). */
-function tierOf(fields: string[]) {
-  return fields.some((f) => ENTERPRISE_FIELDS.has(f)) ? "enterprise" : "pro";
-}
+type Tier = "pro" | "enterprise";
+const PRO_FIELDS = ["id", "displayName", "formattedAddress", "location", "googleMapsUri", "primaryTypeDisplayName", "addressComponents"];
+const FIELDS: Record<Tier | "ids", string[]> = {
+  ids: ["id"],
+  pro: PRO_FIELDS,
+  enterprise: [...PRO_FIELDS, "rating", "userRatingCount"],
+};
 
 /** Places results are kept this long (Cache API, per data centre): a preview and the save that follows share them. */
 const GOOGLE_TTL = 3600;
@@ -251,8 +247,9 @@ export interface PlaceCandidate {
   google_url?: string;
   /** From the API's googleMapsUri; matches maps.google.com/?cid=… links */
   cid?: string;
-  google_rating: number | null;
-  google_count: number | null;
+  /** undefined: not asked for (a "pro" lookup); null: Google has none */
+  google_rating?: number | null;
+  google_count?: number | null;
 }
 
 /**
@@ -264,7 +261,7 @@ export function googlePlaceUrl(name: string | undefined, placeId: string) {
   return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(name || "place")}&query_place_id=${encodeURIComponent(placeId)}`;
 }
 
-function fromGPlace(p: GPlace): PlaceCandidate {
+function fromGPlace(p: GPlace, tier: Tier): PlaceCandidate {
   // Some components come without `types`
   const comp = (t: string) => p.addressComponents?.find((c) => c.types?.includes(t))?.longText;
   const address = p.formattedAddress?.replace(/^日本、\s*(〒\d{3}-\d{4}\s*)?/, "");
@@ -280,8 +277,7 @@ function fromGPlace(p: GPlace): PlaceCandidate {
     lng: p.location?.longitude,
     google_url: googlePlaceUrl(p.displayName?.text, p.id),
     cid: cidOf(p.googleMapsUri),
-    google_rating: p.rating ?? null,
-    google_count: p.userRatingCount ?? null,
+    ...(tier === "enterprise" ? { google_rating: p.rating ?? null, google_count: p.userRatingCount ?? null } : {}),
   };
 }
 
@@ -291,35 +287,60 @@ export function googleKeys(env: Env): string[] {
 }
 
 /**
- * Calls the Places API within the daily budget (google.ts): counted and logged per entry point,
- * moving on to the fallback key when one is rate-limited or out of quota. Throws
- * GoogleBudgetError when no key may be used, or when every key tried was refused.
+ * One Places API call on one key: counted and logged. Returns null when Google refused the key
+ * (rate-limited, out of quota, not allowed), which is then paused: the caller tries the next slot.
  */
-async function placesFetch(
-  env: Env,
-  op: "details" | "searchText",
-  fields: string[],
-  url: string,
-  init: RequestInit & { headers: Record<string, string> },
-) {
-  const keys = googleKeys(env);
-  const opName = `${op}.${tierOf(fields)}`;
-  const usable = await gate(env, keys.length, opName);
-  let res: Response | undefined;
-  let daily = true;
-  for (const i of usable) {
-    const t0 = Date.now();
-    res = await fetch(url, { ...init, headers: { ...init.headers, "X-Goog-Api-Key": keys[i] } });
-    await recordCall(env, opName, i, res.status, Date.now() - t0);
-    // 429 = rate limit / quota; 403 = quota exceeded, key disabled or restricted: try the other key
-    if (res.status !== 429 && res.status !== 403) return res;
-    const body = await res.text();
-    console.warn("places key", i, res.status, body.slice(0, 1500));
-    const wholeDay = isDailyRefusal(res.status, body);
-    daily &&= wholeDay;
-    await pauseKey(env, i, wholeDay);
+async function placesCall(env: Env, gate: Gate, slot: Slot, path: string, body?: unknown): Promise<Response | null> {
+  if (gate.shut(slot)) return null;
+  const [method, tier] = slot.op.split(".") as [Method, Tier | "ids"];
+  const t0 = Date.now();
+  const res = await fetch(`https://places.googleapis.com/v1/${path}`, {
+    method: body ? "POST" : "GET",
+    headers: {
+      "X-Goog-Api-Key": googleKeys(env)[slot.key],
+      "X-Goog-FieldMask": FIELDS[tier].map((f) => (body ? `places.${f}` : f)).join(","),
+      ...(body ? { "content-type": "application/json" } : {}),
+    },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+  await recordCall(env, slot.op, slot.key, res.status, Date.now() - t0);
+  // 429 = rate limit / quota, which Google keeps per method; 403 = key disabled or restricted
+  if (res.status !== 429 && res.status !== 403) return res;
+  const text = await res.text();
+  console.warn("places key", slot.key, slot.op, res.status, text.slice(0, 1500));
+  const what = res.status === 403 ? null : method;
+  const wholeDay = isDailyRefusal(res.status, text);
+  gate.refused(slot.key, what, wholeDay);
+  await pauseKey(env, slot.key, what, wholeDay);
+  return null;
+}
+
+interface Near {
+  lat: number;
+  lng: number;
+  radius?: number;
+}
+
+const cleanQuery = (q: string) => q.normalize("NFKC").replace(/\s+/g, " ").trim();
+// ~100 m grid: a map nudge doesn't make it a new search
+const nearKey = (near?: Near) => (near ? `${near.lat.toFixed(3)},${near.lng.toFixed(3)},${near.radius ?? 500}` : "-");
+
+/** Text Search on the first of these slots that answers. null: none did. */
+async function searchOn(env: Env, gate: Gate, slots: Slot[], query: string, near: Near | undefined, limit: number): Promise<GPlace[] | null> {
+  const body: Record<string, unknown> = { textQuery: query, languageCode: "ja", regionCode: "JP", pageSize: limit };
+  if (near) {
+    body.locationBias = {
+      circle: { center: { latitude: near.lat, longitude: near.lng }, radius: near.radius ?? 500 },
+    };
   }
-  throw new GoogleBudgetError(daily ? MSG_GOOGLE_DAY : MSG_GOOGLE_PAUSED);
+  for (const slot of slots) {
+    const res = await placesCall(env, gate, slot, "places:searchText", body);
+    if (!res) continue;
+    if (res.ok) return ((await res.json()) as { places?: GPlace[] }).places ?? [];
+    console.warn("places search", res.status, await res.text());
+    return [];
+  }
+  return null;
 }
 
 /**
@@ -329,75 +350,243 @@ async function placesFetch(
  */
 const placesCached = () => currentSource() !== "cron";
 
-const detailsKey = (placeId: string, fields: string[]) => `gdetails:${placeId}:${fields.join(",")}`;
+const placeKey = (id: string, tier: Tier) => `gplace:${tier}:${id}`;
 
-async function googleDetails(env: Env, placeId: string, fields = PLACE_FIELDS): Promise<GPlace | null> {
-  if (!googleKeys(env).length) return null;
-  const useCache = placesCached();
-  const cached = !useCache
-    ? null
-    : ((await cacheGet<GPlace>(detailsKey(placeId, fields))) ??
-      // A full lookup (preview / search) also answers a ratings-only one
-      (fields !== PLACE_FIELDS && fields.every((f) => PLACE_FIELDS.includes(f)) ? await cacheGet<GPlace>(detailsKey(placeId, PLACE_FIELDS)) : null));
-  if (cached) return cached;
-  const res = await placesFetch(env, "details", fields, `https://places.googleapis.com/v1/places/${encodeURIComponent(placeId)}?languageCode=ja`, {
-    headers: { "X-Goog-FieldMask": fields.join(",") },
-  });
-  if (!res.ok) {
-    console.warn("places details", res.status, await res.text());
-    return null;
+async function cachedPlace(id: string, tier: Tier): Promise<PlaceCandidate | null> {
+  if (!placesCached()) return null;
+  const full = await cacheGet<GPlace>(placeKey(id, "enterprise"));
+  if (full) return fromGPlace(full, "enterprise");
+  const lite = tier === "pro" ? await cacheGet<GPlace>(placeKey(id, "pro")) : null;
+  return lite && fromGPlace(lite, "pro");
+}
+
+const cachePlace = async (p: GPlace, tier: Tier) => {
+  if (placesCached()) await cachePut(placeKey(p.id, tier), p, GOOGLE_TTL);
+};
+
+/**
+ * Candidates for the search box and search_google_places: names and addresses, no ratings
+ * (fetched once, when a place is added). Same query, same results for an hour.
+ */
+export async function googleSearch(env: Env, query: string, near?: Near, limit = 5): Promise<PlaceCandidate[]> {
+  const keys = googleKeys(env).length;
+  const q = cleanQuery(query);
+  if (!keys || !q) return [];
+  const key = `gsearch:pro:${limit}:${nearKey(near)}:${q}`;
+  let places = await cacheGet<GPlace[]>(key);
+  if (!places) {
+    const gate = await openGate(env, keys);
+    places = await searchOn(env, gate, gate.slots("searchText.pro"), q, near, limit);
+    if (!places) throw gate.refusal(["searchText.pro"]);
+    await cachePut(key, places, GOOGLE_TTL);
   }
-  const place = (await res.json()) as GPlace;
-  if (useCache) await cachePut(detailsKey(placeId, fields), place, GOOGLE_TTL);
-  return place;
+  return places.map((p) => fromGPlace(p, "pro"));
+}
+
+// ---------- places already on the list ----------
+
+/** What the list has on a place: answers a lookup of the same shop without asking Google or Tabelog. */
+interface ListedPlace {
+  name: string;
+  address: string | null;
+  prefecture: string | null;
+  area: string | null;
+  genre: string | null;
+  genre_src: string | null;
+  lat: number;
+  lng: number;
+  google_url: string | null;
+  google_place_id: string | null;
+  google_rating: number | null;
+  google_count: number | null;
+  tabelog_url: string | null;
+  tabelog_rating: number | null;
+  tabelog_count: number | null;
+  tabelog_image: string | null;
+}
+
+async function listedPlace(env: Env, by: "google_place_id" | "tabelog_url", value: string): Promise<ListedPlace | null> {
+  return env.DB.prepare(
+    `SELECT name, address, prefecture, area, genre, genre_src, lat, lng, google_url, google_place_id, google_rating, google_count,
+       tabelog_url, tabelog_rating, tabelog_count, tabelog_image FROM places WHERE ${by} = ?1`,
+  )
+    .bind(value)
+    .first<ListedPlace>();
+}
+
+/** listed: it came from our own list */
+type Found = PlaceCandidate & { listed?: ListedPlace };
+
+function fromListed(p: ListedPlace): Found {
+  return {
+    google_place_id: p.google_place_id!,
+    name: p.name,
+    address: p.address ?? undefined,
+    prefecture: p.prefecture ?? undefined,
+    area: p.area ?? undefined,
+    lat: p.lat,
+    lng: p.lng,
+    google_url: p.google_url ?? googlePlaceUrl(p.name, p.google_place_id!),
+    google_rating: p.google_rating,
+    google_count: p.google_count,
+    listed: p,
+  };
+}
+
+// ---------- finding a place on Google ----------
+
+/** How to find the place by Text Search too, when Place Details can't be asked. */
+interface SearchBy {
+  query?: string;
+  near?: Near;
+  /** This query is what found the id, so a search is as sure to return it as Place Details */
+  exact?: boolean;
 }
 
 /**
- * Text search. "full" results carry ratings (Enterprise), for lookups that save a place;
- * "lite" ones don't (Pro), for listing candidates. Same query, same results for an hour.
+ * Which of Place Details and Text Search to ask first: key by key in the gate's order, and on
+ * one key the call with more left, so both SKUs' free usage gets used. Even: Text Search, keeping
+ * Place Details for lookups that have nothing but an id; without limits: Place Details, the
+ * cheaper one.
  */
-export async function googleSearch(
-  env: Env,
-  query: string,
-  near?: { lat: number; lng: number; radius?: number },
-  limit = 5,
-  mode: "full" | "lite" = "full",
-): Promise<PlaceCandidate[]> {
-  if (!googleKeys(env).length) return [];
-  const q = query.normalize("NFKC").replace(/\s+/g, " ").trim();
-  if (!q) return [];
-  const fields = mode === "full" ? PLACE_FIELDS : LITE_FIELDS;
-  // ~100 m grid: a map nudge doesn't make it a new search
-  const where = near ? `${near.lat.toFixed(3)},${near.lng.toFixed(3)},${near.radius ?? 500}` : "-";
-  const key = `gsearch:${mode}:${limit}:${where}:${q}`;
-  const useCache = placesCached();
-  const cached = useCache ? await cacheGet<GPlace[]>(key) : null;
-  if (cached) return cached.map(fromGPlace);
-  const body: Record<string, unknown> = { textQuery: q, languageCode: "ja", regionCode: "JP", pageSize: limit };
-  if (near) {
-    body.locationBias = {
-      circle: { center: { latitude: near.lat, longitude: near.lng }, radius: near.radius ?? 500 },
-    };
-  }
-  const res = await placesFetch(env, "searchText", fields, "https://places.googleapis.com/v1/places:searchText", {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      "X-Goog-FieldMask": fields.map((f) => `places.${f}`).join(","),
-    },
-    body: JSON.stringify(body),
+function byMostLeft(details: Slot[], search: Slot[]): Slot[] {
+  const left = (s?: Slot) => (s ? s.left ?? Infinity : -1);
+  const keys = [...new Set([...details, ...search].sort(slotOrder).map((s) => s.key))];
+  return keys.flatMap((key) => {
+    const d = details.find((s) => s.key === key);
+    const t = search.find((s) => s.key === key);
+    const detailsFirst = left(d) > left(t) || left(d) === Infinity;
+    return (detailsFirst ? [d, t] : [t, d]).filter((s): s is Slot => !!s);
   });
-  if (!res.ok) {
-    console.warn("places search", res.status, await res.text());
-    return [];
+}
+
+interface LookupOpts {
+  /** Ask Google even if the place is on the list already (to refresh or edit it) */
+  fresh?: boolean;
+  /** Only a rating will do: without one, fail rather than fall back to the Pro fields */
+  ratingOnly?: boolean;
+}
+
+/**
+ * A place whose Google id is known. null: Google doesn't know the id. When no key can fetch a
+ * rating any more, an "enterprise" lookup settles for the Pro fields (google_rating undefined):
+ * the place can be saved, and the cron fetches its rating later. Throws GoogleBudgetError when
+ * no key can answer at all.
+ */
+async function placeById(env: Env, id: string, tier: Tier, by: SearchBy, opts: LookupOpts = {}, gate?: Gate): Promise<Found | null> {
+  const listed = opts.fresh ? null : await listedPlace(env, "google_place_id", id);
+  if (listed) return fromListed(listed);
+  const cached = await cachedPlace(id, tier);
+  if (cached) return cached;
+  gate ??= await openGate(env, googleKeys(env).length);
+  const query = by.query && cleanQuery(by.query);
+  const tiers: Tier[] = tier === "enterprise" && !opts.ratingOnly ? ["enterprise", "pro"] : [tier];
+  let missed = false;
+  for (const t of tiers) {
+    const details = gate.slots(`details.${t}`);
+    const search = query ? gate.slots(`searchText.${t}`) : [];
+    for (const slot of by.exact ? byMostLeft(details, search) : [...details, ...search]) {
+      let place: GPlace | undefined;
+      if (slot.op.startsWith("details.")) {
+        const res = await placesCall(env, gate, slot, `places/${encodeURIComponent(id)}?languageCode=ja`);
+        if (!res) continue;
+        if (!res.ok) {
+          console.warn("places details", res.status, await res.text());
+          return null;
+        }
+        place = (await res.json()) as GPlace;
+      } else {
+        // A search that came back without the place would do so on every key
+        const places = missed ? null : await searchOn(env, gate, [slot], query!, by.near, 5);
+        place = places?.find((p) => p.id === id);
+        if (places && !place) missed = true;
+        if (!place) continue;
+      }
+      await cachePlace(place, t);
+      return fromGPlace(place, t);
+    }
   }
-  const places = ((await res.json()) as { places?: GPlace[] }).places ?? [];
-  if (useCache) {
-    await cachePut(key, places, GOOGLE_TTL);
-    // Full results double as details: saving the place right after needs no second call
-    if (mode === "full") for (const p of places) await cachePut(detailsKey(p.id, PLACE_FIELDS), p, GOOGLE_TTL);
+  throw gate.refusal([`details.${tier}`, `searchText.${tier}`]);
+}
+
+/*
+ * Which place a search came to, kept in D1: the same link previewed, added or added again later
+ * needs no second search. Only the place id, which Google allows storing.
+ */
+async function savedMatch(env: Env, key: string): Promise<string | undefined> {
+  const row = await env.DB.prepare("SELECT place_id FROM google_matches WHERE query = ?1")
+    .bind(key)
+    .first<{ place_id: string }>()
+    .catch(() => null);
+  return row?.place_id;
+}
+
+async function saveMatch(env: Env, key: string, placeId: string) {
+  await env.DB.prepare(
+    `INSERT INTO google_matches (query, place_id) VALUES (?1, ?2)
+     ON CONFLICT (query) DO UPDATE SET place_id = excluded.place_id, created_at = unixepoch()`,
+  )
+    .bind(key, placeId)
+    .run()
+    .catch((e) => console.warn("google match not saved", String(e)));
+}
+
+/**
+ * The place a query finds, near a spot. With a cid (Places API's googleMapsUri carries it) the
+ * result with that cid wins; strict: nothing else will do. undefined: not found.
+ */
+async function matchPlace(
+  env: Env,
+  rawQuery: string,
+  near: Near | undefined,
+  tier: Tier,
+  opts: LookupOpts & { cid?: string; strict?: boolean } = {},
+): Promise<Found | undefined> {
+  const { cid, strict } = opts;
+  const query = cleanQuery(rawQuery);
+  if (!query) return undefined;
+  const by: SearchBy = { query, near, exact: true };
+  const key = [query, nearKey(near), cid ?? "", strict ? "strict" : ""].join("|");
+  const known = placesCached() ? await savedMatch(env, key) : undefined;
+  if (known) {
+    const found = await placeById(env, known, tier, by, opts);
+    if (found) return found;
   }
-  return places.map(fromGPlace);
+  const pick = (places: GPlace[]) =>
+    (cid ? places.find((p) => cidOf(p.googleMapsUri) === cid) : undefined) ?? (cid && strict ? undefined : places[0]);
+  const limit = cid ? 5 : 1;
+  const gate = await openGate(env, googleKeys(env).length);
+  // Finding the id first costs nothing where ids searches are free, and spares the paid call when
+  // there is no such place or it is on the list already. Telling cids apart takes the Pro fields.
+  const find = async (slots: Slot[]) => {
+    const places = await searchOn(env, gate, slots, query, near, limit);
+    if (!places) return null;
+    const p = pick(places);
+    if (!p) return undefined;
+    if (placesCached()) await saveMatch(env, key, p.id);
+    return (await placeById(env, p.id, tier, by, opts, gate)) ?? undefined;
+  };
+  const finders = cid && tier === "pro" ? [] : gate.slots(cid ? "searchText.pro" : "searchText.ids");
+  const free = finders.filter((s) => !s.daily);
+  let found = free.length ? await find(free) : null;
+  if (found !== null) return found;
+  // No free way to the id (e.g. only a Demo key, where every call counts): search for everything at once
+  const direct = async (t: Tier) => {
+    const places = await searchOn(env, gate, gate.slots(`searchText.${t}`), query, near, limit);
+    if (!places) return null;
+    const p = pick(places);
+    if (!p) return undefined;
+    await cachePlace(p, t);
+    if (placesCached()) await saveMatch(env, key, p.id);
+    const listed = opts.fresh ? null : await listedPlace(env, "google_place_id", p.id);
+    return listed ? fromListed(listed) : fromGPlace(p, t);
+  };
+  found = await direct(tier);
+  // Text Search is used up for this tier: Place Details may not be, or the Pro fields have to do
+  if (found === null && finders.length) found = await find(gate.slots(finders[0].op));
+  if (found === null && tier === "enterprise") found = await direct("pro");
+  if (found === null) throw gate.refusal([`searchText.${tier}`, `details.${tier}`]);
+  return found;
 }
 
 /** What we already know about the place, for links that carry no name (e.g. maps.google.com/?cid=…). */
@@ -415,22 +604,14 @@ const cidOf = (url?: string) => {
   }
 };
 
-/** Text search that prefers the result with the given CID (Places API's googleMapsUri carries it). */
-async function searchMatching(
+/** Fills in what Google knows about the linked place. Returns our own entry when it is on the list already. */
+async function resolveGoogle(
   env: Env,
-  query: string,
-  near: { lat: number; lng: number; radius?: number } | undefined,
-  cid: string | undefined,
-): Promise<PlaceCandidate | undefined> {
-  const found = await googleSearch(env, query, near, cid ? 5 : 1);
-  if (cid) {
-    const exact = found.find((c) => c.cid === cid);
-    if (exact) return exact;
-  }
-  return found[0];
-}
-
-async function resolveGoogle(env: Env, raw: string, info: LinkInfo, knownPlaceId?: string, hint: PlaceHint = {}) {
+  raw: string,
+  info: LinkInfo,
+  opts: { placeId?: string; hint?: PlaceHint; tier?: Tier; fresh?: boolean } = {},
+): Promise<ListedPlace | undefined> {
+  const { placeId: knownPlaceId, hint = {}, tier = "enterprise", fresh } = opts;
   const expanded = knownPlaceId ? raw : await expandRedirects(raw.trim(), env);
   const parsed = parseGoogleUrl(expanded);
   if (knownPlaceId) parsed.placeId = knownPlaceId;
@@ -444,25 +625,23 @@ async function resolveGoogle(env: Env, raw: string, info: LinkInfo, knownPlaceId
     info.warnings.push("未配置 GOOGLE_MAPS_API_KEY，无法获取 Google 评分");
     return;
   }
-  let cand: PlaceCandidate | undefined;
+  let cand: Found | undefined;
   const hintNear = hint.lat !== undefined && hint.lng !== undefined ? { lat: hint.lat, lng: hint.lng, radius: 300 } : undefined;
   const near = parsed.lat !== undefined ? { lat: parsed.lat, lng: parsed.lng!, radius: 300 } : hintNear;
   try {
     if (parsed.placeId) {
-      const d = await googleDetails(env, parsed.placeId);
-      if (d) cand = fromGPlace(d);
+      cand = (await placeById(env, parsed.placeId, tier, { query: parsed.query ?? hint.name, near }, { fresh })) ?? undefined;
     }
     if (!cand && parsed.query) {
-      cand = await searchMatching(env, parsed.query, near, parsed.cid);
+      cand = await matchPlace(env, parsed.query, near, tier, { cid: parsed.cid, fresh });
       // "店名 住所" can be too specific: retry with the name alone
-      if (!cand && parsed.name && parsed.name !== parsed.query) cand = await searchMatching(env, parsed.name, near, parsed.cid);
+      if (!cand && parsed.name && parsed.name !== parsed.query) cand = await matchPlace(env, parsed.name, near, tier, { cid: parsed.cid, fresh });
     }
     // A link without a name or place id (maps.google.com/?cid=…): search by the name we know,
     // and only accept the exact CID, or (without one) a result right next to the known spot
     if (!cand && !parsed.placeId && !parsed.query && hint.name) {
-      const c = await searchMatching(env, hint.name, near, parsed.cid);
-      const ok = parsed.cid ? c?.cid === parsed.cid : !!c && !!near && distanceM(near, c) < 300;
-      if (c && ok) cand = c;
+      const c = await matchPlace(env, hint.name, near, tier, { cid: parsed.cid, strict: true, fresh });
+      if (c && (parsed.cid || (near && distanceM(near, c) < 300))) cand = c;
     }
   } catch (e) {
     // Out of Google budget: keep what the link itself says (the caller adds the warning)
@@ -482,6 +661,8 @@ async function resolveGoogle(env: Env, raw: string, info: LinkInfo, knownPlaceId
   // The Places API name beats whatever the URL said
   if (!info.name || info.name === parsed.name) info.name = cand.name || info.name;
   applyCandidate(info, cand);
+  if (tier === "enterprise" && cand.google_rating === undefined) info.warnings.push(GOOGLE_SKIPPED);
+  return cand.listed;
 }
 
 export function applyCandidate(info: LinkInfo, cand: PlaceCandidate) {
@@ -913,20 +1094,35 @@ async function resolveTabelog(env: Env, raw: string, info: LinkInfo) {
 /** Shown when a lookup had to skip Google; the cron resolves the link later (backfillGooglePlaceIds). */
 export const GOOGLE_SKIPPED = "Google 查询暂时不可用（今天的额度用完或被限流），这次没拿到 Google 评分，之后会自动补上";
 
-/** Resolve any combination of links into one merged LinkInfo. Google wins for location. */
+/** The Tabelog side of a place on the list, as resolveTabelog would fill it in. */
+function applyListedTabelog(info: LinkInfo, p: ListedPlace) {
+  info.tabelog_url = p.tabelog_url!;
+  info.tabelog_rating = p.tabelog_rating;
+  info.tabelog_count = p.tabelog_count;
+  info.tabelog_image = p.tabelog_image ?? undefined;
+  if (p.genre_src === "tabelog") setTabelogGenre(info, p.genre ?? undefined);
+}
+
+/**
+ * Resolve any combination of links into one merged LinkInfo. Google wins for location.
+ * A shop already on the list is answered from there, unless `fresh`. ratings: false = a preview:
+ * no Google rating unless we have it at hand (it costs an Enterprise call; adding fetches it).
+ */
 export async function resolveLinks(
   env: Env,
   links: { google_url?: string | null; tabelog_url?: string | null; google_place_id?: string | null },
-  opts: { autoTabelog?: boolean; findGoogle?: boolean; hint?: PlaceHint } = {},
+  opts: { autoTabelog?: boolean; findGoogle?: boolean; hint?: PlaceHint; ratings?: boolean; fresh?: boolean } = {},
 ) {
   const info: LinkInfo = { warnings: [] };
   const placeId = links.google_place_id?.trim() || undefined;
   const google =
     extractUrl(links.google_url) || (placeId ? `https://www.google.com/maps/place/?q=place_id:${placeId}` : undefined);
   const tabelog = extractUrl(links.tabelog_url);
+  const tier: Tier = opts.ratings === false ? "pro" : "enterprise";
+  let listed: ListedPlace | null | undefined;
   if (google) {
     try {
-      await resolveGoogle(env, google, info, placeId, opts.hint);
+      listed = await resolveGoogle(env, google, info, { placeId, hint: opts.hint, tier, fresh: opts.fresh });
     } catch (e) {
       console.warn(e);
       info.warnings.push(e instanceof GoogleBudgetError ? GOOGLE_SKIPPED : "Google 链接解析失败");
@@ -940,22 +1136,37 @@ export async function resolveLinks(
   }
   if (tabelog) {
     try {
-      await resolveTabelog(env, tabelog, info);
+      const url = opts.fresh ? null : normalizeTabelog(tabelog);
+      const same = url ? (listed?.tabelog_url === url ? listed : await listedPlace(env, "tabelog_url", url)) : null;
+      // On the list: nothing to fetch (with a Google link too, only if its rating was ever read)
+      if (same && (!google || same.tabelog_rating !== null)) {
+        applyListedTabelog(info, same);
+        if (!google) {
+          listed = same;
+          info.name = same.name;
+          if (same.google_place_id) applyCandidate(info, fromListed(same));
+          else Object.assign(info, { lat: same.lat, lng: same.lng, address: same.address ?? undefined, prefecture: same.prefecture ?? undefined, area: same.area ?? undefined });
+        }
+      } else await resolveTabelog(env, tabelog, info);
     } catch (e) {
       console.warn(e);
       info.warnings.push("食べログ链接解析失败");
     }
   }
+  if (listed && !info.tabelog_url && listed.tabelog_url) applyListedTabelog(info, listed);
+  if (listed) info.genre ??= listed.genre ?? undefined;
   // Only a Google link: look for the same shop on Tabelog
-  if (google && !tabelog && info.google_place_id && opts.autoTabelog !== false) {
+  if (google && !tabelog && !info.tabelog_url && info.google_place_id && opts.autoTabelog !== false) {
     await autoTabelog(env, info);
   }
   // Only a Tabelog link: try to find the same shop on Google for the second rating
   // (a bonus: if it fails, the Tabelog link is still saved)
-  if (!google && info.name && !info.google_place_id && googleKeys(env).length && opts.findGoogle !== false) {
+  // On the list without a Google place: only a preview looks for one, adding it again changes nothing
+  const wanted = !listed || tier === "pro";
+  if (!google && wanted && info.name && !info.google_place_id && googleKeys(env).length && opts.findGoogle !== false) {
     try {
       const near = info.lat !== undefined ? { lat: info.lat, lng: info.lng!, radius: 150 } : undefined;
-      const cand = (await googleSearch(env, info.name, near, 1))[0];
+      const cand = await matchPlace(env, info.name, near, tier, { fresh: opts.fresh });
       if (cand && (!near || distanceM(near, cand) < 300)) applyCandidate(info, cand);
     } catch (e) {
       console.warn("google match", e);
@@ -987,7 +1198,7 @@ export async function reresolveGoogle(
   if (!place.google_url || !googleKeys(env).length) return {};
   const info: LinkInfo = { warnings: [] };
   try {
-    await resolveGoogle(env, place.google_url, info, undefined, { name: place.name, lat: place.lat, lng: place.lng });
+    await resolveGoogle(env, place.google_url, info, { hint: { name: place.name, lat: place.lat, lng: place.lng } });
   } catch (e) {
     // Out of budget, or a failed call (e.g. the run's subrequest limit), is not "not found":
     // the caller must not mark the place as checked
@@ -999,8 +1210,8 @@ export async function reresolveGoogle(
   return {
     google_place_id: info.google_place_id,
     google_url: info.google_url,
-    google_rating: info.google_rating ?? null,
-    google_count: info.google_count ?? null,
+    // Left out when no key could fetch a rating: it stays due
+    ...(info.google_rating !== undefined ? { google_rating: info.google_rating, google_count: info.google_count ?? null } : {}),
   };
 }
 
@@ -1040,14 +1251,15 @@ export async function freshRatings(
         // Only on a manual refresh: the cron leaves these to backfillGooglePlaceIds (once a week each)
         if (!opts.cron) {
           Object.assign(out, await reresolveGoogle(env, place));
-          googleTried = true;
+          googleTried = !out.google_place_id || out.google_rating !== undefined;
         }
       } else if (place.google_place_id) {
         googleTried = true;
-        const d = await googleDetails(env, place.google_place_id, ["rating", "userRatingCount"]);
+        const near = place.lat !== undefined && place.lng !== undefined ? { lat: place.lat, lng: place.lng, radius: 300 } : undefined;
+        const d = await placeById(env, place.google_place_id, "enterprise", { query: place.name, near }, { fresh: true, ratingOnly: true });
         if (d) {
-          out.google_rating = d.rating ?? null;
-          out.google_count = d.userRatingCount ?? null;
+          out.google_rating = d.google_rating ?? null;
+          out.google_count = d.google_count ?? null;
         }
       }
     } catch (e) {
