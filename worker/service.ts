@@ -1,6 +1,20 @@
 import type { Env, User } from "./env";
 import { altKey, needsAlt } from "./alt";
-import { GOOGLE_SKIPPED, classifyLink, distanceM, extractUrl, freshRatings, reresolveGoogle, resolveLinks, type LinkInfo } from "./links";
+import {
+  GOOGLE_SKIPPED,
+  TABELOG_SPENT,
+  classifyLink,
+  distanceM,
+  extractUrl,
+  freshRatings,
+  normalizeTabelog,
+  readSupplied,
+  reresolveGoogle,
+  resolveLinks,
+  type LinkInfo,
+  type SuppliedTabelog,
+} from "./links";
+import { cacheGet, cachePut } from "./cache";
 import { HttpError, newId, now, parseVerdict, randomToken, sha256, type Verdict } from "./util";
 import { PREFECTURES, normalizeCity, normalizeText, parseJpAddress, regionOf } from "../shared/jp";
 import { reverseGeocode } from "./geocode";
@@ -57,15 +71,18 @@ export interface PlaceSummary extends PlaceRow {
   want_by: number[];
 }
 
+/** "?1,?2,…" for a list of values */
+const marks = (n: number) => Array.from({ length: n }, (_, i) => `?${i + 1}`).join(",");
+
 /**
- * One place (?1) or all of them. For one place its id also has to filter the CTE: SQLite
- * materializes `latest`, so a filter outside it still reads every friend's review.
+ * Some places (?1, ?2 …) or, with 0, all of them. For some, the ids also have to filter the CTE:
+ * SQLite materializes `latest`, so a filter outside it still reads every friend's review.
  */
-const summarySql = (one: boolean) => `
+const summarySql = (n: number) => `
 WITH latest AS (
   SELECT r.place_id, r.verdict,
          ROW_NUMBER() OVER (PARTITION BY r.place_id, r.user_id ORDER BY r.created_at DESC, r.rowid DESC) AS rn
-  FROM reviews r WHERE r.verdict IS NOT NULL AND r.user_id > 0${one ? " AND r.place_id = ?1" : ""}
+  FROM reviews r WHERE r.verdict IS NOT NULL AND r.user_id > 0${n ? ` AND r.place_id IN (${marks(n)})` : ""}
 )
 SELECT p.*,
   COALESCE(SUM(l.verdict = 'must'), 0)   AS c_must,
@@ -84,7 +101,7 @@ SELECT p.*,
   (SELECT GROUP_CONCAT(w.user_id) FROM (SELECT user_id FROM wants WHERE place_id = p.id ORDER BY created_at) w) AS want_ids
 FROM places p
 LEFT JOIN latest l ON l.place_id = p.id AND l.rn = 1
-${one ? "WHERE p.id = ?1 GROUP BY p.id" : "GROUP BY p.id ORDER BY COALESCE(last_review_at, p.created_at) DESC, p.id LIMIT 5000"}
+${n ? `WHERE p.id IN (${marks(n)}) GROUP BY p.id` : "GROUP BY p.id ORDER BY COALESCE(last_review_at, p.created_at) DESC, p.id LIMIT 5000"}
 `;
 
 function overallVerdict(c: Record<Verdict, number>): Verdict | null {
@@ -95,7 +112,7 @@ function overallVerdict(c: Record<Verdict, number>): Verdict | null {
 }
 
 /**
- * Which virtual accounts list each place (all places, or one), with the account's verdict there.
+ * Which virtual accounts list each place (all places, or some), with the account's verdict there.
  * `+r.user_id` keeps SQLite off the reviews_user index: through it, every listing would read all
  * of its account's reviews (listings × reviews rows) instead of the few at that place.
  */
@@ -107,8 +124,8 @@ SELECT l.place_id, l.user_id,
 FROM listings l
 `;
 
-async function listMarks(env: Env, placeId?: string) {
-  const stmt = placeId ? env.DB.prepare(`${MARKS_SQL} WHERE l.place_id = ?1`).bind(placeId) : env.DB.prepare(MARKS_SQL);
+async function listMarks(env: Env, ids?: string[]) {
+  const stmt = ids ? env.DB.prepare(`${MARKS_SQL} WHERE l.place_id IN (${marks(ids.length)})`).bind(...ids) : env.DB.prepare(MARKS_SQL);
   const { results } = await stmt.all<{ place_id: string; user_id: number; n: number; verdict: Verdict | null }>();
   const out = new Map<string, Record<string, ListMark>>();
   for (const r of results) {
@@ -137,35 +154,74 @@ function toSummary(row: any, from: Record<string, ListMark> = {}): PlaceSummary 
 
 /*
  * The place list is the most expensive query (it reads every place, review and cover photo), and
- * both the map and MCP's search_places need it. It is cached per isolate and keyed by a data
- * version that every write bumps: a cache check costs one row read instead of thousands, which
- * keeps a looping agent far away from D1's 5M rows/day.
+ * both the map and MCP's search_places need it. So it is cached, in the isolate and in the data
+ * centre's shared cache, together with how far in `changes` it goes: every write notes there which
+ * place it changed (touch), and a cached list only re-reads the places noted since. That keeps
+ * an agent that adds and searches in turns far away from D1's 5M rows/day.
  */
-let listCache: { version: string; places: PlaceSummary[] } | null = null;
+interface CachedList {
+  /** The last row of `changes` it includes */
+  seq: number;
+  /** ms, when it was read in full */
+  at: number;
+  places: PlaceSummary[];
+}
+let listCache: CachedList | null = null;
+/** seq of the copy in the shared cache, as far as this isolate knows */
+let sharedSeq = -1;
+const LIST_KEY = "places1";
+/** Read in full again after a day (`changes` goes back 3 days, see cleanup) */
+const LIST_TTL = 86400;
+/** More changed places than this: reading the whole list is simpler */
+const MAX_CHANGED = 50;
+/** Renew the shared copy when it is this many changes behind */
+const SHARE_EVERY = 25;
 
-async function dataVersion(env: Env): Promise<string> {
-  const row = await env.DB.prepare("SELECT value FROM settings WHERE key = 'data_version'").first<{ value: string }>();
-  return row?.value ?? "0";
+/** Notes that a place changed (no id: anything may have). Call after every write that affects it. */
+export async function touch(env: Env, placeId = "") {
+  await env.DB.prepare("INSERT INTO changes (place_id) VALUES (?1)").bind(placeId).run();
 }
 
-/** Marks the place list as changed. Call after every write that affects it. */
-export async function touch(env: Env) {
-  await env.DB.prepare(
-    `INSERT INTO settings (key, value, updated_at) VALUES ('data_version', ?1, unixepoch())
-     ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-  )
-    .bind(newId(10))
-    .run();
+/** Brings a cached list up to date, or returns null when it has to be read in full. */
+async function catchUp(env: Env, c: CachedList): Promise<CachedList | null> {
+  if (Date.now() - c.at > LIST_TTL * 1000) return null;
+  const LIMIT = 200;
+  const { results } = await env.DB.prepare("SELECT seq, place_id FROM changes WHERE seq >= ?1 ORDER BY seq LIMIT ?2")
+    .bind(c.seq, LIMIT)
+    .all<{ seq: number; place_id: string }>();
+  // Its own last change must still be there: otherwise we can't tell what is missing
+  if (results[0]?.seq !== c.seq || results.length === LIMIT) return null;
+  if (results.length === 1) return c;
+  const ids = [...new Set(results.slice(1).map((r) => r.place_id))];
+  if (ids.includes("") || ids.length > MAX_CHANGED) return null;
+  const places = [...c.places.filter((p) => !ids.includes(p.id)), ...(await readSummaries(env, ids))];
+  places.sort((a, b) => b.last_activity - a.last_activity || (a.id < b.id ? -1 : 1));
+  return { seq: results[results.length - 1].seq, at: c.at, places };
 }
 
 async function allPlaces(env: Env): Promise<PlaceSummary[]> {
-  const version = await dataVersion(env);
-  if (listCache?.version === version) return listCache.places;
-  const { results } = await env.DB.prepare(summarySql(false)).all();
-  const marks = await listMarks(env);
-  const places = results.map((r: any) => toSummary(r, marks.get(r.id)));
-  listCache = { version, places };
-  return places;
+  let list = listCache && (await catchUp(env, listCache));
+  if (!list) {
+    const shared = await cacheGet<CachedList>(LIST_KEY);
+    if (shared) {
+      list = await catchUp(env, shared);
+      sharedSeq = shared.seq;
+    }
+  }
+  if (!list) {
+    // seq first: a write in between is then read again, never missed
+    const last = await env.DB.prepare("SELECT seq FROM changes ORDER BY seq DESC LIMIT 1").first<{ seq: number }>();
+    const { results } = await env.DB.prepare(summarySql(0)).all();
+    const from = await listMarks(env);
+    list = { seq: last?.seq ?? 0, at: Date.now(), places: results.map((r: any) => toSummary(r, from.get(r.id))) };
+    sharedSeq = -1;
+  }
+  listCache = list;
+  if (sharedSeq < 0 || list.seq - sharedSeq >= SHARE_EVERY) {
+    sharedSeq = list.seq;
+    await cachePut(LIST_KEY, list, LIST_TTL);
+  }
+  return list.places;
 }
 
 /** scope: "friends" (小众点评), "all", or a virtual account id */
@@ -187,14 +243,37 @@ export async function listPlaces(
   return opts.limit ? places.slice(0, opts.limit) : places;
 }
 
-/** One place as the list shows it, without its reviews: what MCP writes answer with. */
-export async function getSummary(env: Env, id: string): Promise<PlaceSummary> {
-  const row = await env.DB.prepare(summarySql(true)).bind(id).first();
-  if (!row) throw new HttpError(404, "店铺不存在");
-  return toSummary(row, (await listMarks(env, id)).get(id));
+async function readSummaries(env: Env, ids: string[]): Promise<PlaceSummary[]> {
+  const { results } = await env.DB.prepare(summarySql(ids.length)).bind(...ids).all();
+  if (!results.length) return [];
+  const from = await listMarks(env, ids);
+  return results.map((r: any) => toSummary(r, from.get(r.id)));
 }
 
-export async function getPlace(env: Env, id: string) {
+/** One place as the list shows it, without its reviews: what MCP writes answer with. */
+export async function getSummary(env: Env, id: string): Promise<PlaceSummary> {
+  const [place] = await readSummaries(env, [id]);
+  if (!place) throw new HttpError(404, "店铺不存在");
+  return place;
+}
+
+/** How long a place page is kept while nothing on it changes (names and avatars may lag this much) */
+const PLACE_TTL = 3600;
+
+/** A place with its reviews and photos, from the shared cache unless it changed (see touch). */
+export async function getPlace(env: Env, id: string): Promise<PlaceDetail> {
+  const row = await env.DB.prepare("SELECT MAX(seq) AS seq FROM changes WHERE place_id IN (?1, '')").bind(id).first<{ seq: number | null }>();
+  const key = `place1:${id}:${row?.seq ?? 0}`;
+  const cached = await cacheGet<PlaceDetail>(key);
+  if (cached) return cached;
+  const place = await readPlace(env, id);
+  await cachePut(key, place, PLACE_TTL);
+  return place;
+}
+
+type PlaceDetail = Awaited<ReturnType<typeof readPlace>>;
+
+async function readPlace(env: Env, id: string) {
   const place = await getSummary(env, id);
   const [{ results: reviews }, { results: photos }, { results: wanters }] = await env.DB.batch([
     env.DB.prepare(
@@ -258,6 +337,8 @@ export interface PlaceInput {
   google_url?: string;
   google_place_id?: string;
   tabelog_url?: string;
+  /** What the caller read on the Tabelog page (see readSupplied): it isn't loaded here then */
+  tabelog?: unknown;
   /** Also save it to your 想吃 list (createPlace only) */
   want?: boolean;
 }
@@ -267,7 +348,7 @@ const virtual = (u: { id: number }) => u.id < 0;
 /** A virtual account lists a place (no-op when it already does). */
 export async function addListing(env: Env, accountId: number, placeId: string) {
   const res = await env.DB.prepare("INSERT OR IGNORE INTO listings (user_id, place_id) VALUES (?1, ?2)").bind(accountId, placeId).run();
-  if (res.meta.changes) await touch(env);
+  if (res.meta.changes) await touch(env, placeId);
 }
 
 /**
@@ -288,7 +369,7 @@ export async function removeListing(env: Env, accountId: number, placeId: string
     env.DB.prepare("DELETE FROM listings WHERE user_id = ?1 AND place_id = ?2").bind(accountId, placeId),
   ]);
   if (photos.length) await env.PHOTOS.delete(photos.flatMap((p) => [p.r2_key, altKey(p.r2_key)]));
-  await touch(env);
+  await touch(env, placeId);
   const orphan = await env.DB.prepare(
     `SELECT telegraph_path FROM places p WHERE p.id = ?1 AND p.created_by < 0
        AND NOT EXISTS (SELECT 1 FROM reviews WHERE place_id = p.id)
@@ -299,7 +380,7 @@ export async function removeListing(env: Env, accountId: number, placeId: string
     .first<{ telegraph_path: string | null }>();
   if (!orphan) return { deleted: false, page: null };
   await env.DB.prepare("DELETE FROM places WHERE id = ?1").bind(placeId).run();
-  await touch(env);
+  await touch(env, placeId);
   return { deleted: true, page: orphan.telegraph_path };
 }
 
@@ -343,10 +424,13 @@ export async function createPlace(env: Env, user: User, input: PlaceInput) {
   const tabelog_url = extractUrl(clean(input.tabelog_url, 2000));
   const google_place_id = clean(input.google_place_id, 300);
   checkLinks(google_url, tabelog_url);
+  const supplied = readSupplied(input.tabelog);
+  if (supplied && (!tabelog_url || !normalizeTabelog(tabelog_url))) throw new HttpError(400, "tabelog 参数要和店铺页面的 tabelog_url 一起传");
   const info: LinkInfo =
     google_url || tabelog_url || google_place_id
       ? await resolveLinks(env, { google_url, tabelog_url, google_place_id }, {
           hint: { name: clean(input.name, 120), lat: input.lat, lng: input.lng },
+          supplied,
         })
       : { warnings: [] };
 
@@ -354,6 +438,9 @@ export async function createPlace(env: Env, user: User, input: PlaceInput) {
   const name = clean(input.name, 120) ?? info.name;
   const lat = typeof input.lat === "number" ? input.lat : info.lat;
   const lng = typeof input.lng === "number" ? input.lng : info.lng;
+  if ((!name || lat === undefined) && info.warnings.includes(TABELOG_SPENT)) {
+    throw new HttpError(400, "今天的食べログ 抓取额度用完了：请一起传店名和坐标（或 Google Maps 链接），评分之后会自动补上");
+  }
   if (!name) throw new HttpError(400, "缺少店名（或链接无法识别）");
   if (lat === undefined || lng === undefined || !Number.isFinite(lat) || !Number.isFinite(lng)) {
     throw new HttpError(400, "缺少坐标：请附上 Google Maps 链接，或在地图上选点");
@@ -362,7 +449,7 @@ export async function createPlace(env: Env, user: User, input: PlaceInput) {
   const dup = await findDuplicate(env, { google_place_id: info.google_place_id, tabelog_url: info.tabelog_url, name, lat, lng });
   if (dup) {
     // Only a link the caller gave, not a Tabelog page matched by name
-    if (tabelog_url) await attachTabelog(env, dup, info);
+    if (tabelog_url) await attachTabelog(env, dup, info, supplied);
     if (input.want === true && !virtual(user)) await setWant(env, user, dup, true);
     if (virtual(user)) await addListing(env, user.id, dup);
     return { id: dup, created: false, warnings: info.warnings };
@@ -413,7 +500,7 @@ export async function createPlace(env: Env, user: User, input: PlaceInput) {
     .run();
   if (virtual(user)) await addListing(env, user.id, id);
   if (input.want === true && !virtual(user)) await env.DB.prepare("INSERT OR IGNORE INTO wants (user_id, place_id) VALUES (?1, ?2)").bind(user.id, id).run();
-  await touch(env);
+  await touch(env, id);
   return { id, created: true, warnings: info.warnings };
 }
 
@@ -434,20 +521,23 @@ const tabelogPending = (info: LinkInfo) => !!info.tabelog_url && info.tabelog_ra
 
 /**
  * Adding a place that is already on the list, with a Tabelog link it lacks: attach the link
- * (ratings, photo and genre with it) rather than drop it.
+ * (ratings, photo and genre with it) rather than drop it. With the page's data supplied, a
+ * place that has this link but no rating yet gets it too (changing a rating is updatePlace's job).
  */
-async function attachTabelog(env: Env, id: string, info: LinkInfo) {
-  const cur = await env.DB.prepare("SELECT tabelog_url, genre_src FROM places WHERE id = ?1")
+async function attachTabelog(env: Env, id: string, info: LinkInfo, supplied?: SuppliedTabelog) {
+  const cur = await env.DB.prepare("SELECT tabelog_url, tabelog_rating, genre_src FROM places WHERE id = ?1")
     .bind(id)
-    .first<{ tabelog_url: string | null; genre_src: string | null }>();
-  if (!cur || cur.tabelog_url || !info.tabelog_url) return;
+    .first<{ tabelog_url: string | null; tabelog_rating: number | null; genre_src: string | null }>();
+  if (!cur || !info.tabelog_url) return;
+  const fill = !!supplied && cur.tabelog_url === info.tabelog_url && cur.tabelog_rating === null;
+  if (cur.tabelog_url && !fill) return;
   const genre = info.genre_src === "tabelog" && cur.genre_src !== "user";
   try {
     await env.DB.prepare(
       `UPDATE places SET tabelog_url = ?1, tabelog_rating = ?2, tabelog_count = ?3, tabelog_image = COALESCE(?4, tabelog_image),
          ratings_updated_at = ?5, genre = CASE WHEN ?6 THEN ?7 ELSE genre END, genre_src = CASE WHEN ?6 THEN 'tabelog' ELSE genre_src END,
          updated_at = unixepoch()
-       WHERE id = ?8 AND tabelog_url IS NULL`,
+       WHERE id = ?8 AND (tabelog_url IS NULL OR (tabelog_url = ?1 AND tabelog_rating IS NULL))`,
     )
       .bind(
         info.tabelog_url,
@@ -460,7 +550,7 @@ async function attachTabelog(env: Env, id: string, info: LinkInfo) {
         id,
       )
       .run();
-    await touch(env);
+    await touch(env, id);
   } catch (e) {
     // The page already belongs to another entry (UNIQUE): leave both as they are
     console.warn("tabelog not attached", id, e);
@@ -505,19 +595,26 @@ export async function updatePlace(env: Env, user: User, id: string, input: Place
     set("lng", input.lng);
   }
   const g = input.google_url !== undefined ? extractUrl(clean(input.google_url, 2000)) ?? null : undefined;
-  const t = input.tabelog_url !== undefined ? extractUrl(clean(input.tabelog_url, 2000)) ?? null : undefined;
+  const tRaw = input.tabelog_url !== undefined ? extractUrl(clean(input.tabelog_url, 2000)) ?? null : undefined;
   const pid = clean(input.google_place_id, 300);
-  checkLinks(g, t);
+  checkLinks(g, tRaw);
+  // The same page under another address (…/dtlrvwlst/, the English site) is not a new link
+  const t = tRaw ? normalizeTabelog(tRaw) ?? tRaw : tRaw;
+  const supplied = readSupplied(input.tabelog);
+  if (supplied && !normalizeTabelog((t === undefined ? cur.tabelog_url : t) ?? "")) {
+    throw new HttpError(400, "tabelog 参数要和店铺页面的 tabelog_url 一起传");
+  }
+  const tChanged = t !== undefined && t !== cur.tabelog_url;
   // A new place id counts as a Google change even when the link stays the same
   const newPid = !!pid && pid !== cur.google_place_id;
   const gChanged = (g !== undefined && g !== cur.google_url) || newPid;
-  if (gChanged || (t !== undefined && t !== cur.tabelog_url)) {
+  if (gChanged || tChanged) {
     const info = await resolveLinks(
       env,
       {
         google_url: gChanged ? (g === undefined ? cur.google_url : g) : null,
         google_place_id: newPid ? pid : null,
-        tabelog_url: t !== undefined && t !== cur.tabelog_url ? t : null,
+        tabelog_url: tChanged ? t : null,
       },
       // Editing links is explicit: don't attach a Tabelog page the editor didn't ask for, and
       // only look for the Google match when the place has no Google link yet
@@ -525,6 +622,7 @@ export async function updatePlace(env: Env, user: User, id: string, input: Place
         autoTabelog: false,
         findGoogle: !cur.google_place_id,
         fresh: true,
+        supplied: tChanged ? supplied : undefined,
         hint: { name: clean(input.name, 120) ?? cur.name, lat: input.lat ?? cur.lat, lng: input.lng ?? cur.lng },
       },
     );
@@ -549,7 +647,7 @@ export async function updatePlace(env: Env, user: User, id: string, input: Place
       set("google_count", info.google_count ?? null);
       set("google_rated_at", info.google_rating !== undefined ? now() : null);
     }
-    if (t !== undefined && t !== cur.tabelog_url) {
+    if (tChanged) {
       set("tabelog_url", t ? info.tabelog_url ?? null : null);
       set("tabelog_rating", t ? info.tabelog_rating ?? null : null);
       set("tabelog_count", t ? info.tabelog_count ?? null : null);
@@ -560,7 +658,17 @@ export async function updatePlace(env: Env, user: User, id: string, input: Place
       }
     }
     // A new Tabelog page that could not be read yet stays due: the cron fetches it within the hour
-    set("ratings_updated_at", t && t !== cur.tabelog_url && tabelogPending(info) ? null : now());
+    if (tChanged) set("ratings_updated_at", t && tabelogPending(info) ? null : now());
+  }
+  if (supplied && !tChanged) {
+    set("tabelog_rating", supplied.rating);
+    set("tabelog_count", supplied.count);
+    if (supplied.image) set("tabelog_image", supplied.image);
+    if (supplied.genre && !genreEdited && cur.genre_src !== "user") {
+      set("genre", supplied.genre);
+      set("genre_src", "tabelog");
+    }
+    set("ratings_updated_at", now());
   }
   if (sets.length) {
     set("updated_at", now());
@@ -571,7 +679,7 @@ export async function updatePlace(env: Env, user: User, id: string, input: Place
       if (String(e).includes("UNIQUE")) throw new HttpError(409, "这个链接已经属于另一家店了");
       throw e;
     }
-    await touch(env);
+    await touch(env, id);
   }
 }
 
@@ -581,10 +689,10 @@ export async function setWant(env: Env, user: User, placeId: string, want: boole
     const place = await env.DB.prepare("SELECT id FROM places WHERE id = ?1").bind(placeId).first();
     if (!place) throw new HttpError(404, "店铺不存在");
     const res = await env.DB.prepare("INSERT OR IGNORE INTO wants (user_id, place_id) VALUES (?1, ?2)").bind(user.id, placeId).run();
-    if (res.meta.changes) await touch(env);
+    if (res.meta.changes) await touch(env, placeId);
   } else {
     const res = await env.DB.prepare("DELETE FROM wants WHERE user_id = ?1 AND place_id = ?2").bind(user.id, placeId).run();
-    if (res.meta.changes) await touch(env);
+    if (res.meta.changes) await touch(env, placeId);
   }
 }
 
@@ -619,7 +727,7 @@ export async function refreshPlace(
   let google = opts.google !== false;
   if (google && !opts.cron && p.google_place_id && p.google_rated_at && now() - p.google_rated_at < 86400) google = false;
   const tabelog = opts.tabelog !== false && !!p.tabelog_url;
-  const { ratings: r, googleSkipped, googleTried, tabelogGenre } = await freshRatings(env, p, { cron: opts.cron, google, tabelog });
+  const { ratings: r, googleSkipped, googleTried, tabelogGenre, tabelogPage } = await freshRatings(env, p, { cron: opts.cron, google, tabelog });
   await dropTakenGoogle(env, id, r);
   const cols: string[] = Object.keys(r);
   const values: unknown[] = cols.map((c) => (r as any)[c]);
@@ -633,23 +741,26 @@ export async function refreshPlace(
     throw googleSkipped && !tabelog ? new GoogleBudgetError(GOOGLE_SKIPPED) : new HttpError(502, "评分抓取失败，稍后再试");
   }
   // Each side has its own clock: a Google attempt that was made (even a failed one) waits 30
-  // days, a skipped one stays due. ratings_updated_at is the Tabelog clock / last refresh.
+  // days, a skipped one stays due. ratings_updated_at is the Tabelog clock / last refresh: it
+  // moves when the page was read. A page the cron asked for in vain is tried again in a day.
   if (googleTried) {
     cols.push("google_rated_at");
     values.push(now());
   }
-  // (the cron's Google round leaves the Tabelog clock alone)
-  if (tabelog || (googleTried && (!opts.cron || !p.tabelog_url))) {
+  if (tabelogPage === "read" || (googleTried && !p.tabelog_url)) {
     cols.push("ratings_updated_at");
     values.push(now());
+  } else if (tabelogPage === "failed" && opts.cron) {
+    cols.push("ratings_updated_at");
+    values.push(now() - (TABELOG_REFRESH_DAYS - 1) * 86400);
   }
   if (cols.length) {
     await env.DB.prepare(`UPDATE places SET ${cols.map((c, i) => `${c} = ?${i + 1}`).join(", ")} WHERE id = ?${cols.length + 1}`)
       .bind(...values, id)
       .run();
   }
-  if (Object.keys(r).length || newGenre) await touch(env);
-  return { googleSkipped };
+  if (Object.keys(r).length || newGenre) await touch(env, id);
+  return { googleSkipped, tabelogSkipped: tabelogPage === "skipped" };
 }
 
 /** The re-resolved Google place may already belong to another entry (a duplicate): keep it apart. */
@@ -702,18 +813,23 @@ export async function backfillGooglePlaceIds(env: Env, batch = 20) {
     await env.DB.prepare(`UPDATE places SET ${sets.join(", ")} WHERE id = ?${cols.length + 2}`)
       .bind(...cols.map((c) => r[c] ?? null), now(), p.id)
       .run();
-    if (r.google_place_id) fixed++;
+    if (r.google_place_id) {
+      fixed++;
+      await touch(env, p.id);
+    }
   }
   if (results.length) console.log("google backfill", fixed, "of", tried, tried < results.length ? "(budget)" : "");
-  if (fixed) await touch(env);
 }
 
 /** Google ratings barely move: refreshed monthly, a few a day (each one is an Enterprise call). */
 export const GOOGLE_REFRESH_DAYS = 30;
 /** Places still without a first Google rating: more at a time, they were added while the budget was used up. */
 const NEVER_RATED_BATCH = 6;
-/** Tabelog pages come through Browser Run (its own daily budget), weekly-ish as before. */
-export const TABELOG_REFRESH_DAYS = 6;
+/**
+ * Tabelog pages come through Browser Run, ~96 a day (4 an hour): two weeks leaves room for places
+ * still without a rating, which go first.
+ */
+export const TABELOG_REFRESH_DAYS = 14;
 
 /**
  * Cron: refresh the stalest ratings, each side on its own schedule. Google: at most
@@ -725,8 +841,8 @@ export async function refreshStaleRatings(env: Env, tabelogBatch = 4, googleBatc
     const { results } = await env.DB.prepare(sql).bind(now() - days * 86400, batch).all<{ id: string }>();
     for (const { id } of results) {
       try {
-        const { googleSkipped } = await refreshPlace(env, id, { cron: true, ...opts });
-        if (googleSkipped) break;
+        const { googleSkipped, tabelogSkipped } = await refreshPlace(env, id, { cron: true, ...opts });
+        if (googleSkipped || tabelogSkipped) break;
       } catch (e) {
         console.warn("refresh failed", id, e);
       }
@@ -936,7 +1052,7 @@ export async function createReview(
       ),
     ),
   ]);
-  await touch(env);
+  await touch(env, placeId);
   return id;
 }
 
@@ -993,7 +1109,7 @@ export async function updateReview(
     ),
   ]);
   if (removed.length) await env.PHOTOS.delete(removed.flatMap((p) => [p.r2_key, altKey(p.r2_key)]));
-  await touch(env);
+  await touch(env, r.place_id);
   return r.place_id;
 }
 
@@ -1013,7 +1129,7 @@ export async function deleteReview(env: Env, user: User, id: string, admin = fal
     env.DB.prepare("DELETE FROM reviews WHERE id = ?1").bind(id),
   ]);
   if (results.length) await env.PHOTOS.delete(results.flatMap((p) => [p.r2_key, altKey(p.r2_key)]));
-  await touch(env);
+  await touch(env, r.place_id);
   return r.place_id;
 }
 
@@ -1045,7 +1161,7 @@ export async function deletePlace(env: Env, user: User, id: string, admin = fals
     env.DB.prepare("DELETE FROM places WHERE id = ?1").bind(id),
   ]);
   for (let i = 0; i < results.length; i += 500) await env.PHOTOS.delete(results.slice(i, i + 500).flatMap((p) => [p.r2_key, altKey(p.r2_key)]));
-  await touch(env);
+  await touch(env, id);
   /** Its Telegraph page, to blank */
   return p.telegraph_path;
 }
@@ -1096,7 +1212,12 @@ export async function cleanup(env: Env) {
     env.DB.prepare("DELETE FROM upload_tickets WHERE expires_at < ?1").bind(now()),
     env.DB.prepare("DELETE FROM usage WHERE day < ?1").bind(cutoff),
     env.DB.prepare("DELETE FROM google_matches WHERE created_at < ?1").bind(now() - 180 * 86400),
+    env.DB.prepare("DELETE FROM d1_usage WHERE day < ?1").bind(cutoff),
   ]);
+  // Once a day (it reads the whole table). Cached lists are at most a day old, and need the last row.
+  if (new Date().getUTCHours() === 3) {
+    await env.DB.prepare("DELETE FROM changes WHERE created_at < ?1 AND seq < (SELECT MAX(seq) FROM changes)").bind(now() - 3 * 86400).run();
+  }
 }
 
 /** Fills prefecture / municipality for places added before the area filter existed. */
@@ -1107,7 +1228,6 @@ export async function backfillAreas(env: Env, limit = 5, allowGeocode = true) {
     .bind(limit)
     .all<{ id: string; address: string | null; area: string | null; lat: number; lng: number }>();
   let geocoded = 0;
-  let updated = 0;
   for (const p of results) {
     let { prefecture, city } = parseJpAddress(p.address);
     let address = p.address;
@@ -1122,8 +1242,7 @@ export async function backfillAreas(env: Env, limit = 5, allowGeocode = true) {
     await env.DB.prepare("UPDATE places SET prefecture = ?1, area = ?2, address = ?3 WHERE id = ?4")
       .bind(prefecture, city ?? normalizeCity(p.area) ?? null, address, p.id)
       .run();
-    updated++;
+    await touch(env, p.id);
   }
-  if (updated) await touch(env);
   return results.length;
 }

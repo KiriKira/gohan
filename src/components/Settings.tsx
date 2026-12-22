@@ -210,6 +210,27 @@ function McpTokens({ toast }: { toast(m: string): void }) {
                 </div>
               </>
             )}
+            <div className="small muted" style={{ marginTop: 12 }}>
+              {t("全站共用（每天 09:00 JST 重置；数据库到上限后只停令牌，网页照常）")}
+            </div>
+            <div className="usage-grid">
+              {[
+                { label: t("数据库读取（万行）"), used: usage.site.d1.used / 10_000, limit: usage.site.d1.limit === null ? null : usage.site.d1.limit / 10_000 },
+                ...(usage.site.tabelog
+                  ? [{ label: t("食べログ 抓取（分钟）"), used: usage.site.tabelog.used_seconds / 60, limit: usage.site.tabelog.limit_seconds / 60 }]
+                  : []),
+              ].map((x) => (
+                <div key={x.label} className="usage-item">
+                  <div className="usage-bar">
+                    <span style={{ width: x.limit === null ? 0 : `${Math.min(100, (x.used / x.limit) * 100)}%` }} />
+                  </div>
+                  <div className="small">
+                    {x.label} <b>{Math.round(x.used * 10) / 10}</b>
+                    <span className="muted"> / {x.limit ?? t("不限")}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
           </div>
         )}
         <form

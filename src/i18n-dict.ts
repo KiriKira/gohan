@@ -246,6 +246,9 @@ export const JA: Record<string, string> = {
   "按 Google 的太平洋时间计，每天在北京时间约 16:00 / 日本时间约 17:00 重置，每月的额度在每月 1 日重置。先用 Demo Key，再用各个正式 key 剩得最多的免费额度。":
     "Google の太平洋時間で集計し、毎日 日本時間 17:00 ごろ、月の枠は毎月 1 日にリセット。Demo キーを先に使い、次に正式キーのうち無料枠が一番残っているものを使います。",
   本月: "今月",
+  "全站共用（每天 09:00 JST 重置；数据库到上限后只停令牌，网页照常）": "サイト全体で共有（毎日 09:00 JST にリセット。データベースが上限に達するとトークンだけ止まり、ウェブ版は使えます）",
+  "数据库读取（万行）": "データベース読み取り（万行）",
+  "食べログ 抓取（分钟）": "食べログの取得（分）",
   不限: "制限なし",
   今天: "今日",
   今天合计: "今日の合計",
@@ -579,6 +582,9 @@ export const EN: Record<string, string> = {
   "按 Google 的太平洋时间计，每天在北京时间约 16:00 / 日本时间约 17:00 重置，每月的额度在每月 1 日重置。先用 Demo Key，再用各个正式 key 剩得最多的免费额度。":
     "Counted on Google's Pacific-time days (reset around 17:00 Japan time) and months (reset on the 1st). Demo Keys are used first, then whichever billed key has most free usage left.",
   本月: "this month",
+  "全站共用（每天 09:00 JST 重置；数据库到上限后只停令牌，网页照常）": "Shared by everyone (resets daily at 09:00 JST; at the database limit only tokens stop, the website keeps working)",
+  "数据库读取（万行）": "Database reads (×10,000 rows)",
+  "食べログ 抓取（分钟）": "Tabelog page loads (minutes)",
   不限: "no limit",
   今天: "today",
   今天合计: "Today in total",
