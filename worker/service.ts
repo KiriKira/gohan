@@ -57,11 +57,15 @@ export interface PlaceSummary extends PlaceRow {
   want_by: number[];
 }
 
-const SUMMARY_SQL = `
+/**
+ * One place (?1) or all of them. For one place its id also has to filter the CTE: SQLite
+ * materializes `latest`, so a filter outside it still reads every friend's review.
+ */
+const summarySql = (one: boolean) => `
 WITH latest AS (
   SELECT r.place_id, r.verdict,
          ROW_NUMBER() OVER (PARTITION BY r.place_id, r.user_id ORDER BY r.created_at DESC, r.rowid DESC) AS rn
-  FROM reviews r WHERE r.verdict IS NOT NULL AND r.user_id > 0
+  FROM reviews r WHERE r.verdict IS NOT NULL AND r.user_id > 0${one ? " AND r.place_id = ?1" : ""}
 )
 SELECT p.*,
   COALESCE(SUM(l.verdict = 'must'), 0)   AS c_must,
@@ -80,6 +84,7 @@ SELECT p.*,
   (SELECT GROUP_CONCAT(w.user_id) FROM (SELECT user_id FROM wants WHERE place_id = p.id ORDER BY created_at) w) AS want_ids
 FROM places p
 LEFT JOIN latest l ON l.place_id = p.id AND l.rn = 1
+${one ? "WHERE p.id = ?1 GROUP BY p.id" : "GROUP BY p.id ORDER BY COALESCE(last_review_at, p.created_at) DESC LIMIT 5000"}
 `;
 
 function overallVerdict(c: Record<Verdict, number>): Verdict | null {
@@ -89,11 +94,15 @@ function overallVerdict(c: Record<Verdict, number>): Verdict | null {
   return score >= 2.5 ? "must" : score >= 1.5 ? "ok" : score >= 0.5 ? "filler" : "bad";
 }
 
-/** Which virtual accounts list each place (all places, or one), with the account's verdict there. */
+/**
+ * Which virtual accounts list each place (all places, or one), with the account's verdict there.
+ * `+r.user_id` keeps SQLite off the reviews_user index: through it, every listing would read all
+ * of its account's reviews (listings × reviews rows) instead of the few at that place.
+ */
 const MARKS_SQL = `
 SELECT l.place_id, l.user_id,
-  (SELECT COUNT(*) FROM reviews r WHERE r.place_id = l.place_id AND r.user_id = l.user_id) AS n,
-  (SELECT r.verdict FROM reviews r WHERE r.place_id = l.place_id AND r.user_id = l.user_id AND r.verdict IS NOT NULL
+  (SELECT COUNT(*) FROM reviews r WHERE r.place_id = l.place_id AND +r.user_id = l.user_id) AS n,
+  (SELECT r.verdict FROM reviews r WHERE r.place_id = l.place_id AND +r.user_id = l.user_id AND r.verdict IS NOT NULL
      ORDER BY r.created_at DESC, r.rowid DESC LIMIT 1) AS verdict
 FROM listings l
 `;
@@ -152,9 +161,7 @@ export async function touch(env: Env) {
 async function allPlaces(env: Env): Promise<PlaceSummary[]> {
   const version = await dataVersion(env);
   if (listCache?.version === version) return listCache.places;
-  const { results } = await env.DB.prepare(
-    `${SUMMARY_SQL} GROUP BY p.id ORDER BY COALESCE(last_review_at, p.created_at) DESC LIMIT 5000`,
-  ).all();
+  const { results } = await env.DB.prepare(summarySql(false)).all();
   const marks = await listMarks(env);
   const places = results.map((r: any) => toSummary(r, marks.get(r.id)));
   listCache = { version, places };
@@ -181,7 +188,7 @@ export async function listPlaces(
 }
 
 export async function getPlace(env: Env, id: string) {
-  const row = await env.DB.prepare(`${SUMMARY_SQL} WHERE p.id = ?1 GROUP BY p.id`).bind(id).first();
+  const row = await env.DB.prepare(summarySql(true)).bind(id).first();
   if (!row) throw new HttpError(404, "店铺不存在");
   const place = toSummary(row, (await listMarks(env, id)).get(id));
   const [{ results: reviews }, { results: photos }, { results: wanters }] = await env.DB.batch([
