@@ -5,7 +5,7 @@ import { decide, evaluateAccess, isOpenMode, listMembers, loadAccessRow, submitR
 import { telegramWebhook } from "./webhook";
 import { getViewMode, requireViewer, setViewMode } from "./settings";
 import { mcpHandler } from "./mcp";
-import { googleKeys, googleSearch, resolveLinks } from "./links";
+import { googleSearch, resolveLinks } from "./links";
 import {
   createPlace,
   createReview,
@@ -30,7 +30,7 @@ import {
 } from "./service";
 import { actingAs, getAccount, listAccounts } from "./accounts";
 import { burst, meter, recordWebLookups, usageToday, type Cost } from "./limits";
-import { googleUsageReport, setCaller, withSource } from "./google";
+import { googleKeys, googleUsageReport, setCaller, withSource } from "./google";
 import { HttpError, parseVerdict } from "./util";
 import { requestLang, tr } from "./i18n";
 import { pageResponse } from "./og";
@@ -172,7 +172,7 @@ api.put("/admin/settings", requireAdmin, async (c) => {
   return c.json({ view_mode });
 });
 
-api.get("/admin/google", requireAdmin, async (c) => c.json(await googleUsageReport(c.env, googleKeys(c.env).length)));
+api.get("/admin/google", requireAdmin, async (c) => c.json(await googleUsageReport(c.env)));
 
 api.get("/admin/members", requireAdmin, async (c) => c.json({ members: await listMembers(c.env) }));
 

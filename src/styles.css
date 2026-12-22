@@ -2145,6 +2145,9 @@ textarea.body {
 .usage {
   margin: 12px 0 14px;
 }
+.usage-title {
+  margin-top: 14px;
+}
 .usage-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;

@@ -1,6 +1,6 @@
 import type { Context } from "hono";
 import type { AppEnv, Env, User } from "./env";
-import { googleKeys, googleSearch, resolveLinks } from "./links";
+import { googleSearch, resolveLinks } from "./links";
 import {
   MAX_REVIEW_PHOTOS,
   TICKET_TTL,
@@ -22,7 +22,7 @@ import {
   type PlaceSummary,
 } from "./service";
 import { burst, meter, usageToday, type Cost } from "./limits";
-import { setCaller } from "./google";
+import { googleKeys, setCaller } from "./google";
 import { afterReviewSaved, refreshPage, retirePage, siteOrigin } from "./feed";
 import { HttpError, VERDICT_LABEL, parseVerdict, type Verdict } from "./util";
 import { regionOf } from "../shared/jp";

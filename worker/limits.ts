@@ -1,7 +1,6 @@
 import type { Env } from "./env";
 import { HttpError } from "./util";
-import { callCtx, googleUsageFor } from "./google";
-import { googleKeys } from "./links";
+import { callCtx, googleKeys, googleUsageFor } from "./google";
 
 /*
  * Limits for API-token traffic (MCP and scripts), sized for the Cloudflare free plan:
@@ -123,7 +122,7 @@ export async function recordWebLookups(env: Env, userId: number) {
 export async function usageToday(env: Env, userId: number, admin = false) {
   const [row, google] = await Promise.all([
     env.DB.prepare("SELECT calls, writes, photos FROM usage WHERE day = ?1 AND user_id = ?2").bind(today(), userId).first<Usage>(),
-    googleKeys(env).length ? googleUsageFor(env, googleKeys(env).length, userId, admin).catch(() => null) : null,
+    googleKeys(env).length ? googleUsageFor(env, userId, admin).catch(() => null) : null,
   ]);
   const q = quotas(env, admin).user;
   const used = row ?? { calls: 0, writes: 0, photos: 0 };

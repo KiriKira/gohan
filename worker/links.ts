@@ -1,6 +1,6 @@
 import type { Env } from "./env";
 import { normalizeCity, parseJpAddress } from "../shared/jp";
-import { GoogleBudgetError, currentSource, isDailyRefusal, openGate, pauseKey, recordCall, slotOrder, type Gate, type Method, type Slot } from "./google";
+import { GoogleBudgetError, bySlot, currentSource, googleKeys, isDailyRefusal, openGate, pauseKey, recordCall, type Gate, type Method, type Slot } from "./google";
 
 /*
  * Turns Google Maps / Tabelog links into place info + public ratings.
@@ -208,9 +208,8 @@ export function parseGoogleUrl(url: string) {
  *
  * Place Details and Text Search are separate SKUs with free usage of their own, and either can
  * answer with ratings. So a lookup first finds the place id (from the link, an earlier match, or
- * a free ids search), then asks whichever of the two has more left on the first key that can take
- * it, and moves on to the other SKU and the next key when one is used up or refused: see
- * matchPlace() and placeById(). What each key may take comes from its budgets (google.ts).
+ * a free ids search), then asks for the rating on whichever key and SKU comes first in google.ts's
+ * order (bySlot), moving on when one is used up or refused: see matchPlace() and placeById().
  */
 type Tier = "pro" | "enterprise";
 const PRO_FIELDS = ["id", "displayName", "formattedAddress", "location", "googleMapsUri", "primaryTypeDisplayName", "addressComponents"];
@@ -281,11 +280,6 @@ function fromGPlace(p: GPlace, tier: Tier): PlaceCandidate {
   };
 }
 
-/** Primary key first, then the fallback (GOOGLE_MAPS_API_KEY_FALLBACK). */
-export function googleKeys(env: Env): string[] {
-  return [env.GOOGLE_MAPS_API_KEY, env.GOOGLE_MAPS_API_KEY_FALLBACK].filter((k): k is string => !!k?.trim()).map((k) => k.trim());
-}
-
 /**
  * One Places API call on one key: counted and logged. Returns null when Google refused the key
  * (rate-limited, out of quota, not allowed), which is then paused: the caller tries the next slot.
@@ -297,7 +291,7 @@ async function placesCall(env: Env, gate: Gate, slot: Slot, path: string, body?:
   const res = await fetch(`https://places.googleapis.com/v1/${path}`, {
     method: body ? "POST" : "GET",
     headers: {
-      "X-Goog-Api-Key": googleKeys(env)[slot.key],
+      "X-Goog-Api-Key": googleKeys(env).find((k) => k.idx === slot.key)!.secret,
       "X-Goog-FieldMask": FIELDS[tier].map((f) => (body ? `places.${f}` : f)).join(","),
       ...(body ? { "content-type": "application/json" } : {}),
     },
@@ -369,13 +363,12 @@ const cachePlace = async (p: GPlace, tier: Tier) => {
  * (fetched once, when a place is added). Same query, same results for an hour.
  */
 export async function googleSearch(env: Env, query: string, near?: Near, limit = 5): Promise<PlaceCandidate[]> {
-  const keys = googleKeys(env).length;
   const q = cleanQuery(query);
-  if (!keys || !q) return [];
+  if (!googleKeys(env).length || !q) return [];
   const key = `gsearch:pro:${limit}:${nearKey(near)}:${q}`;
   let places = await cacheGet<GPlace[]>(key);
   if (!places) {
-    const gate = await openGate(env, keys);
+    const gate = await openGate(env);
     places = await searchOn(env, gate, gate.slots("searchText.pro"), q, near, limit);
     if (!places) throw gate.refusal(["searchText.pro"]);
     await cachePut(key, places, GOOGLE_TTL);
@@ -443,23 +436,6 @@ interface SearchBy {
   exact?: boolean;
 }
 
-/**
- * Which of Place Details and Text Search to ask first: key by key in the gate's order, and on
- * one key the call with more left, so both SKUs' free usage gets used. Even: Text Search, keeping
- * Place Details for lookups that have nothing but an id; without limits: Place Details, the
- * cheaper one.
- */
-function byMostLeft(details: Slot[], search: Slot[]): Slot[] {
-  const left = (s?: Slot) => (s ? s.left ?? Infinity : -1);
-  const keys = [...new Set([...details, ...search].sort(slotOrder).map((s) => s.key))];
-  return keys.flatMap((key) => {
-    const d = details.find((s) => s.key === key);
-    const t = search.find((s) => s.key === key);
-    const detailsFirst = left(d) > left(t) || left(d) === Infinity;
-    return (detailsFirst ? [d, t] : [t, d]).filter((s): s is Slot => !!s);
-  });
-}
-
 interface LookupOpts {
   /** Ask Google even if the place is on the list already (to refresh or edit it) */
   fresh?: boolean;
@@ -478,14 +454,14 @@ async function placeById(env: Env, id: string, tier: Tier, by: SearchBy, opts: L
   if (listed) return fromListed(listed);
   const cached = await cachedPlace(id, tier);
   if (cached) return cached;
-  gate ??= await openGate(env, googleKeys(env).length);
+  gate ??= await openGate(env);
   const query = by.query && cleanQuery(by.query);
   const tiers: Tier[] = tier === "enterprise" && !opts.ratingOnly ? ["enterprise", "pro"] : [tier];
   let missed = false;
   for (const t of tiers) {
     const details = gate.slots(`details.${t}`);
     const search = query ? gate.slots(`searchText.${t}`) : [];
-    for (const slot of by.exact ? byMostLeft(details, search) : [...details, ...search]) {
+    for (const slot of by.exact ? [...details, ...search].sort(bySlot) : [...details, ...search]) {
       let place: GPlace | undefined;
       if (slot.op.startsWith("details.")) {
         const res = await placesCall(env, gate, slot, `places/${encodeURIComponent(id)}?languageCode=ja`);
@@ -555,7 +531,7 @@ async function matchPlace(
   const pick = (places: GPlace[]) =>
     (cid ? places.find((p) => cidOf(p.googleMapsUri) === cid) : undefined) ?? (cid && strict ? undefined : places[0]);
   const limit = cid ? 5 : 1;
-  const gate = await openGate(env, googleKeys(env).length);
+  const gate = await openGate(env);
   // Finding the id first costs nothing where ids searches are free, and spares the paid call when
   // there is no such place or it is on the list already. Telling cids apart takes the Pro fields.
   const find = async (slots: Slot[]) => {
@@ -567,7 +543,7 @@ async function matchPlace(
     return (await placeById(env, p.id, tier, by, opts, gate)) ?? undefined;
   };
   const finders = cid && tier === "pro" ? [] : gate.slots(cid ? "searchText.pro" : "searchText.ids");
-  const free = finders.filter((s) => !s.daily);
+  const free = finders.filter((s) => s.free > 0);
   let found = free.length ? await find(free) : null;
   if (found !== null) return found;
   // No free way to the id (e.g. only a Demo key, where every call counts): search for everything at once
