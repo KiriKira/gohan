@@ -140,6 +140,8 @@ export interface Usage {
   limit: { calls: number; writes: number; photos: number };
   /** Real Google calls today (Pacific day); limit null = no personal limit (admins); left = what can still be used */
   google: { day: string; used: number; limit: number | null; left: number | null } | null;
+  /** Shared by everyone: D1 rows read by the app (limit null: none), browser time for Tabelog pages */
+  site: { d1: { used: number; limit: number | null }; tabelog: { used_seconds: number; limit_seconds: number } | null };
 }
 
 /** Admin: Google Places API calls and what each key is held to (see worker/google.ts) */

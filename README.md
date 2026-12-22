@@ -156,8 +156,11 @@ npx wrangler login
 | `VIEW_MODE` | `members`（仅成员可看）或 `public`，网页里改过后以网页为准 |
 | `DEV_LOGIN` | 仅本地开发用，线上保持空 |
 | `GOOGLE_KEY_TYPES` | 每把 Google key 是 `demo` 还是 `billed`（可带自定上限），按 key 的顺序用逗号分开，见上面的「Google 评分」 |
-| `TOKEN_DAILY_QUOTA` | 每人每天令牌额度 `调用,写入,照片,Google`，留空 = `1000,300,200,60`；前三项管理员是 3 倍；Google 是非管理员每个太平洋日的真实 Google 调用次数，管理员不限 |
+| `TOKEN_DAILY_QUOTA` | 每人每天令牌额度 `调用,写入,照片,Google`，留空 = `1000,300,200,60`；Google 是非管理员每个太平洋日的真实 Google 调用次数，管理员不限 |
+| `TOKEN_ADMIN_QUOTA` | 管理员每人每天的 `调用,写入,照片`，留空 = `10000,3000,600` |
 | `TOKEN_GLOBAL_QUOTA` | 全站每天令牌调用次数，留空 = `20000` |
+| `D1_DAILY_LIMIT` | 这个应用每天（UTC）最多用多少 D1 行，格式 `读,写`，留空 = `3000000,60000`（免费额度的 60 %，免费额度是整个 Cloudflare 账号共用的）。用完后只拒绝令牌请求，网页照常；`none` = 不限（Workers Paid） |
+| `BROWSER_DAILY_MINUTES` / `BROWSER_GAP_SECONDS` | Browser Run 每天最多用几分钟、两次调用隔几秒，留空 = `8` / `10`（免费版上限是 10 分钟、10 秒） |
 
 Secrets（`npx wrangler secret put <名字>`）：`TELEGRAM_CLIENT_SECRET`、`TELEGRAM_BOT_TOKEN`、`GOOGLE_MAPS_API_KEY`、`GOOGLE_MAPS_API_KEY_FALLBACK`（、`_2`、`_3` …）（都可选）。
 
@@ -187,7 +190,7 @@ claude mcp add --transport http gohan https://<你的域名>/mcp --header "Autho
 | --- | --- |
 | `search_places` / `get_place` | 搜店（结果带链接、坐标和评分，`can_edit` 表示你能不能改这家店；清单长时用 `offset` / `next_offset` 翻页）、看一家店大家的点评（`mine: true` 是你自己的帖子）。写操作返回保存后的店铺摘要，不带点评 |
 | `lookup_link` / `search_google_places` | 预览 Google / 食べログ 链接（不查 Google 评分），或在 Google 上搜店 |
-| `add_place` / `update_place` | 加店（`want: true` 同时加到想吃）；修改店铺信息（只限添加者和管理员） |
+| `add_place` / `update_place` | 加店（`want: true` 同时加到想吃）；修改店铺信息（只限添加者和管理员）。带 `tabelog_url` 时可以用 `tabelog`（`rating`、`review_count`、`genre`、`image_url`）把页面上的数据一起传，服务器就不再抓取，批量加店建议这样；不传就由服务器抓，每 10 秒一家，没轮到会返回要等的秒数 |
 | `set_want` | 把店加到 / 移出自己的想吃清单；`search_places` 带 `wanted: true` 列出想吃清单 |
 | `upload_photos` | 拿一个 30 分钟有效的一次性上传链接，agent 用 `curl -F file=@a.jpg <链接>` 直接传本地图片，返回 `photo_ids` |
 | `add_review` | 发帖：评价、文字、照片都可选（至少一样），所以可以先只放图 |
@@ -202,18 +205,18 @@ claude mcp add --transport http gohan https://<你的域名>/mcp --header "Autho
 
 | 免费额度 | 对应的设计 |
 | --- | --- |
-| Workers 每天 10 万次请求 | 全站令牌请求每天最多 2 万次，给网页留出 8 成；每人每天 1000 次调用（管理员 3 倍，下同） |
+| Workers 每天 10 万次请求 | 全站令牌请求每天最多 2 万次，给网页留出 8 成；每人每天 1000 次调用、300 次写入（管理员 10000 / 3000） |
 | 每次请求 10 ms CPU、50 个外部子请求 | 图片走一次性上传链接直接 `curl`，不在 JSON 里传大段 base64（base64 每次最多 6 张、每张约 1.5 MB，整个请求不超过 6 MB）；agent / 脚本上传的图服务器不会再压缩，所以每张上限 2 MB（网页上传在浏览器里压成 AVIF，上限 12 MB）；每次最多 6 个图片 URL；MCP 请求体上限 6 MB、批量最多 10 条；Cron 每小时只刷新 4 家食べログ、1 家 Google（还没拿到过评分的另外最多 6 家） |
-| D1 每天 500 万行读 / 10 万行写 | 店铺列表按数据版本缓存在 Worker 内存里，重复搜索只读 1 行；每次计量只写 1 行；令牌的“上次使用时间”最多 10 分钟写一次；每人每天最多 300 次写入 |
+| D1 每天 500 万行读 / 10 万行写 | 额度是整个账号共用的，所以应用自己数每条查询读写了多少行（`d1_usage`），用到 60 %（`D1_DAILY_LIMIT`）就停掉令牌请求，网页照常；店铺列表和店铺页缓存在 Worker 内存和 Cache API 里，每次写入在 `changes` 表记下改了哪家店，之后只重读这几家，不用重读整个清单；网页登录状态在内存里留 30 秒（只用于读取）；令牌的“上次使用时间”最多 10 分钟写一次 |
 | R2 每月 100 万次写、10 GB 存储 | 每人每天最多 200 张照片；3 天没用上的上传自动清理；建议 agent 先把图缩到 2000 px 左右并转成 AVIF |
-| Browser Run 每天 10 分钟浏览器时间、每 10 秒 1 次 | 食べログ 拒绝 Workers 直接抓取（403），所以用 Browser Run 打开页面（关掉 JS 和图片，约 2 秒/页）。用量记在 D1，每天到 8 分钟就停；Cron 刷新只用前 4 分钟，给手动加店留余量。调用之间自动间隔 10 秒、撞到 429 重试一次；食べログ 页面、搜索结果和短链接展开结果都放进 Cache API（预览和真正添加只抓一次） |
-| Google Places API 的额度和计费 | 每把 key 都有上限（见上面的 `GOOGLE_KEY_TYPES`），用完后不再调用 Google，提示什么时候恢复；令牌的 Google 查询只按真正调了 Google 的次数计（命中缓存、被拦下的不算；非管理员每人每天 60 次，管理员不限）；网页上的查询每人每分钟最多 15 次。Google 评分每 30 天刷新一次（Cron 每小时最多 1 家），食べログ 仍然 6 天；搜索框只列候选、不取评分（Pro SKU 而不是 Enterprise），评分在真正添加时查一次；Places 结果在 Cache API 里留 1 小时，预览和添加只查一次；链接对应哪家 Google 店铺记在 D1（`google_matches`，只存店铺 ID，180 天），同一个链接以后再用不用重搜；已经在清单里的店直接用现有数据；MCP 的 `lookup_link` 不查 Google 评分 |
+| Browser Run 每天 10 分钟浏览器时间、每 10 秒 1 次 | 食べログ 拒绝 Workers 直接抓取（403），所以用 Browser Run 打开页面（关掉 JS 和图片，约 2 秒/页）。用量和下一次可用的时间记在 D1，所有请求共用；每天到 8 分钟就停，Cron 只用前 4 分钟。没轮到时，令牌请求直接返回 429 和要等的秒数（什么都不保存），网页最多等 20 秒；当天额度用完后不再拒绝，店先存下来，评分由 Cron 补（没有评分的优先）。Agent 自己读了店铺页面的话，可以用 `tabelog` 参数把评分一起传上来，不占这个额度；食べログ 页面、搜索结果和短链接展开结果都放进 Cache API（预览和真正添加只抓一次） |
+| Google Places API 的额度和计费 | 每把 key 都有上限（见上面的 `GOOGLE_KEY_TYPES`），用完后不再调用 Google，提示什么时候恢复；令牌的 Google 查询只按真正调了 Google 的次数计（命中缓存、被拦下的不算；非管理员每人每天 60 次，管理员不限）；网页上的查询每人每分钟最多 15 次。Google 评分每 30 天刷新一次（Cron 每小时最多 1 家），食べログ 14 天一次；搜索框只列候选、不取评分（Pro SKU 而不是 Enterprise），评分在真正添加时查一次；Places 结果在 Cache API 里留 1 小时，预览和添加只查一次；链接对应哪家 Google 店铺记在 D1（`google_matches`，只存店铺 ID，180 天），同一个链接以后再用不用重搜；已经在清单里的店直接用现有数据；MCP 的 `lookup_link` 不查 Google 评分 |
 
 另有每分钟的突发限制（Cloudflare Rate Limiting 绑定，按机房计数，所以只是近似值）：每人每分钟 60 次请求、15 次写入，带 `Authorization` 头的请求每个 IP 每分钟 60 次（有人拿瞎编的令牌狂刷时，超出部分在查库之前就被挡掉）。如果部署时 Cloudflare 提示不支持 `ratelimits`，删掉 `wrangler.jsonc` 里这一段即可，每日额度照常生效。
 
-超限时返回 429 和中文提示。调用 / 写入 / 照片在 UTC 0 点（日本时间 09:00）重置，Google 查询和 Google 一样按太平洋时间（日本时间约 17:00）重置。用量可以在「设置 → MCP 接入」或 `whoami` 里看到；额度可以用上面的 `TOKEN_DAILY_QUOTA` / `TOKEN_GLOBAL_QUOTA` 调整。
+超限时返回 429 和中文提示。调用 / 写入 / 照片在 UTC 0 点（日本时间 09:00）重置，Google 查询和 Google 一样按太平洋时间（日本时间约 17:00）重置。用量可以在「设置 → MCP 接入」或 `whoami` 里看到；额度可以用上面的 `TOKEN_DAILY_QUOTA` / `TOKEN_ADMIN_QUOTA` / `TOKEN_GLOBAL_QUOTA` 调整。
 
-REST API 也接受同样的 `Authorization: Bearer` 令牌，方便写脚本。
+REST API 也接受同样的 `Authorization: Bearer` 令牌，方便写脚本（`POST /api/places` 也认 `tabelog`）。
 
 ## 链接预览（Telegram 等）
 
@@ -287,6 +290,10 @@ worker/        Cloudflare Worker
   og.ts        链接预览（Open Graph）与 Instant View 用的 HTML
   alt.ts       AVIF 照片的 WebP 副本（老浏览器和 Telegram 用；agent 上传的由 Browser Run 转换）
   links.ts     Google / 食べログ 链接解析与评分
+  google.ts    Google key、预算和计数
+  browser.ts   Browser Run：每天的时间和排队
+  d1.ts        D1 行数统计和每日上限
+  cache.ts     Cache API 小工具
   geocode.ts   Nominatim 反向地理编码（坐标 → 都道府県 / 市区町村）
   service.ts   店铺 / 点评 / 照片业务逻辑（REST 与 MCP 共用）
   mcp.ts       MCP（Streamable HTTP，无状态）
@@ -303,5 +310,5 @@ migrations/    D1 schema
 - 只贴 Google 链接时，会用 Places API 给出的店名去搜 食べログ（一次搜索页，搜索结果里已经有评分），名字互相包含才算同一家；连锁店有多家分店时，按 Google 地址里的町名 / 区名（如「上野」→「上野広小路店」「上野御徒町駅」）挑，还分不清就把候选列出来让人选。只贴 食べログ 时反过来，在店铺坐标 300 m 内搜 Google。
 - Google 链接支持：浏览器地址栏里的 `google.com/maps/place/店名/@纬度,经度…`、App「分享」得到的 `maps.app.goo.gl/…`、`?q=店名` / `?query=…&query_place_id=…` 这类链接。短链接先由 Worker 带浏览器导航头展开，Google 不给跳转时再用 Browser Run 打开取最终地址。Worker 只展开短链接，不会去加载 Google Maps 页面本身（Google 会把数据中心来的请求跳到同意页 / 验证页），店名和坐标直接从链接里读，再用 Places API 搜索拿到评分。`?cid=` 链接里没有店名：添加时用填的店名、编辑时用店铺现有的名字和坐标去搜，只认 cid 完全一致的结果。
 - 不管贴的是哪种 Google 链接，解析到 Google 店铺后一律存成官方的统一格式 `https://www.google.com/maps/search/?api=1&query=店名&query_place_id=…`（网页和 App 都能直接打开那家店）。解析失败时先存原链接；之后每小时的 Cron（每次最多 8 家，只调 Google API、不占 Browser Run，失败的 7 天后再试）或点「刷新评分」会用店名和坐标再解析一次（离店铺超过 500 米、或已属于别的店的结果不要），成功后换成统一格式。食べログ 链接一律存成店铺首页 `https://tabelog.com/…/数字/`。
-- 评分刷新是每小时一次 Cron，每次刷新最旧的 4 家（6 天以内刷新过的跳过），一天最多覆盖约 96 家。
+- 评分刷新是每小时一次 Cron，每次刷新最旧的 4 家（14 天以内刷新过的跳过，还没有评分的优先），一天最多覆盖约 96 家。
 - 店铺的都道府県 / 市区町村 优先从 Google、食べログ 或地址里解析，都没有时才用 OpenStreetMap Nominatim 按坐标反查（每秒最多 1 次）。旧数据会在 Cron 和首页加载时逐步自动补全。

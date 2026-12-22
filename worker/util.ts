@@ -27,7 +27,8 @@ export function now(): number {
 }
 
 export class HttpError extends Error {
-  constructor(public status: number, message: string) {
+  /** retryAfter: seconds, for 429 */
+  constructor(public status: number, message: string, public retryAfter?: number) {
     super(message);
   }
 }

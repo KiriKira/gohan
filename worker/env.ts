@@ -33,8 +33,15 @@ export interface Env {
   VIEW_MODE?: string;
   /** "calls,writes,photos,google" per user per day for token traffic (google: real Places calls, non-admins only, Pacific day) */
   TOKEN_DAILY_QUOTA?: string;
+  /** "calls,writes,photos" per admin per day (never less than TOKEN_DAILY_QUOTA) */
+  TOKEN_ADMIN_QUOTA?: string;
   /** "calls" per day for all token traffic together */
   TOKEN_GLOBAL_QUOTA?: string;
+  /** "read,written": D1 rows this app may use per UTC day before token traffic is refused; "none" = no limit. See d1.ts */
+  D1_DAILY_LIMIT?: string;
+  /** Browser Run: minutes a day (default 8) and seconds between calls (default 10). See browser.ts */
+  BROWSER_DAILY_MINUTES?: string;
+  BROWSER_GAP_SECONDS?: string;
   /** Burst limiter for token traffic (any call) */
   TOKEN_LIMITER?: RateLimit;
   /** Burst limiter for writes and photo uploads */

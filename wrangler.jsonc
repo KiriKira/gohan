@@ -26,7 +26,7 @@
   ],
   "r2_buckets": [{ "binding": "PHOTOS", "bucket_name": "gohan-photos" }],
   // Browser Run: Tabelog answers 403 to plain fetches from Workers, so its pages are loaded in a
-  // headless browser (JS off, ~2 s each). Free plan: 10 browser minutes a day; the app stops at 8.
+  // headless browser (JS off, ~2 s each). Limits: BROWSER_DAILY_MINUTES / BROWSER_GAP_SECONDS below.
   "browser": { "binding": "BROWSER" },
   "triggers": {
     // Hourly, small batches: refresh stale Google / Tabelog ratings, fill missing areas, clean up
@@ -57,11 +57,21 @@
     "DEV_LOGIN": "",
     // Daily quotas for API-token traffic (MCP + scripts), sized for the Workers free plan.
     // Format "calls,writes,photos,google" per user per day. Empty = defaults 1000,300,200,60.
-    // calls / writes / photos reset at 00:00 UTC; admins get 3× them (the whole-site cap still applies).
+    // calls / writes / photos reset at 00:00 UTC.
     // google = real Google Places calls per Pacific day, for users who are not admins (admins: no limit).
     "TOKEN_DAILY_QUOTA": "",
+    // The same for admins: "calls,writes,photos". Empty = defaults 10000,3000,600.
+    "TOKEN_ADMIN_QUOTA": "",
     // Whole site, all tokens together: "calls" per day. Empty = default 20000.
     "TOKEN_GLOBAL_QUOTA": "",
+    // D1 rows this app may use per UTC day, "read,written". Past it token traffic is refused until
+    // the next day; the website goes on. Empty = 3000000,60000: 60 % of the free allowance, which
+    // the whole Cloudflare account shares. "none" = no limit (Workers Paid).
+    "D1_DAILY_LIMIT": "",
+    // Browser Run, for Tabelog pages: minutes a day (free plan: 10) and seconds between two calls
+    // (free plan: 10). Empty = 8 and 10. The cron uses up to half of the minutes.
+    "BROWSER_DAILY_MINUTES": "",
+    "BROWSER_GAP_SECONDS": "",
     // What each Google key is, comma-separated, in the order GOOGLE_MAPS_API_KEY,
     // GOOGLE_MAPS_API_KEY_FALLBACK, GOOGLE_MAPS_API_KEY_FALLBACK_2, _3 … (as many as you like):
     //   "demo"    a Maps Demo Key (free, about 100 calls a day; held to 90 a day per method)

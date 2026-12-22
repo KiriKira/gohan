@@ -1,5 +1,8 @@
 import type { Env } from "./env";
 import { normalizeCity, parseJpAddress } from "../shared/jp";
+import { BrowserBusy, BrowserSkipped, browserAction } from "./browser";
+import { cacheGet, cachePut } from "./cache";
+import { HttpError } from "./util";
 import { GoogleBudgetError, bySlot, currentSource, googleKeys, isDailyRefusal, openGate, pauseKey, recordCall, type Gate, type Method, type Slot } from "./google";
 
 /*
@@ -134,7 +137,8 @@ export async function expandRedirects(url: string, env?: Env): Promise<string> {
     break;
   }
   if (env && SHORT_HOSTS.has(new URL(current).hostname.toLowerCase())) {
-    const page = await browserContent(env, current, BROWSER_DAILY_MS, ["document"]).catch((e) => {
+    const page = await browserContent(env, current, ["document"]).catch((e) => {
+      if (e instanceof BrowserBusy) throw e;
       console.warn("browser expand", e);
       return null;
     });
@@ -761,111 +765,16 @@ export function parseTabelogHtml(html: string): TabelogData {
   return out;
 }
 
-// ---------- small shared cache (Cache API, per data centre) ----------
-
-const CACHE_ORIGIN = "https://cache.gohan.internal/";
-const cache = () => caches.open("gohan");
-
-async function cacheGet<T>(key: string): Promise<T | null> {
-  try {
-    const hit = await (await cache()).match(CACHE_ORIGIN + encodeURIComponent(key));
-    return hit ? ((await hit.json()) as T) : null;
-  } catch {
-    return null;
-  }
-}
-
-async function cachePut(key: string, value: unknown, ttlSeconds: number) {
-  try {
-    await (await cache()).put(
-      CACHE_ORIGIN + encodeURIComponent(key),
-      new Response(JSON.stringify(value), {
-        headers: { "content-type": "application/json", "cache-control": `max-age=${ttlSeconds}` },
-      }),
-    );
-  } catch (e) {
-    console.warn("cache put", e);
-  }
-}
-
-// ---------- Browser Run ----------
-/*
- * Tabelog answers 403 to plain fetches from Cloudflare's network, so its pages are loaded through
- * Browser Run (the BROWSER binding) with JavaScript and sub-resources off: ~2 s of browser time.
- * Workers Free allows 10 browser minutes a day and one quick action every 10 seconds: usage is
- * tracked in `settings` (stopping at 8 minutes) and calls are spaced out / retried once on 429.
- */
-export const BROWSER_DAILY_MS = 8 * 60_000;
-export const BROWSER_CRON_MS = 4 * 60_000;
-const BROWSER_GAP_MS = 10_500;
-let lastBrowserCall = 0;
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-async function browserUsed(env: Env): Promise<number> {
-  const row = await env.DB.prepare("SELECT value FROM settings WHERE key = 'browser_ms'").first<{ value: string }>();
-  const [day, ms] = (row?.value ?? "").split(":");
-  return day === new Date().toISOString().slice(0, 10) ? Number(ms) || 0 : 0;
-}
-
-async function addBrowserUse(env: Env, ms: number) {
-  const day = new Date().toISOString().slice(0, 10);
-  await env.DB.prepare(
-    `INSERT INTO settings (key, value, updated_at) VALUES ('browser_ms', ?1 || ':' || ?2, unixepoch())
-     ON CONFLICT (key) DO UPDATE SET updated_at = unixepoch(), value = CASE
-       WHEN substr(value, 1, 10) = ?1 THEN ?1 || ':' || (CAST(substr(value, 12) AS INTEGER) + ?2)
-       ELSE ?1 || ':' || ?2 END`,
-  )
-    .bind(day, Math.round(ms))
-    .run();
-}
-
-/**
- * One Browser Run quick action, within the daily budget and spaced out (one every 10 s on the
- * free plan), retried once on 429. Returns null when the budget is used up or the call failed.
- */
-export async function browserAction(
-  env: Env,
-  budgetMs: number,
-  action: "content",
-  options: BrowserRunContentOptions,
-): Promise<Response | null> {
-  if (!env.BROWSER) return null;
-  if ((await browserUsed(env)) >= budgetMs) {
-    console.warn("browser budget used up for today");
-    return null;
-  }
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const wait = lastBrowserCall + BROWSER_GAP_MS - Date.now();
-    if (wait > 0) await sleep(wait);
-    lastBrowserCall = Date.now();
-    const res = await env.BROWSER.quickAction(action, options);
-    const used = Number(res.headers.get("x-browser-ms-used"));
-    if (used > 0) await addBrowserUse(env, used);
-    if (res.status === 429 && attempt === 0) {
-      await res.body?.cancel();
-      lastBrowserCall = Date.now();
-      continue;
-    }
-    if (!res.ok) {
-      console.warn("browser", res.status, (await res.text()).slice(0, 300));
-      return null;
-    }
-    return res;
-  }
-  return null;
-}
-
+// ---------- Tabelog pages ----------
 async function browserContent(
   env: Env,
   url: string,
-  budgetMs: number,
   allow?: BrowserRunResourceType[],
 ): Promise<{ html: string; finalUrl?: string } | null> {
   const resources = allow
     ? { allowResourceTypes: allow }
     : { rejectResourceTypes: ["image", "stylesheet", "font", "media", "script"] as BrowserRunResourceType[] };
-  const res = await browserAction(env, budgetMs, "content", {
+  const res = await browserAction(env, "content", {
     url,
     setJavaScriptEnabled: false,
     ...resources,
@@ -878,15 +787,19 @@ async function browserContent(
   return data.success && data.result ? { html: data.result, finalUrl: data.meta?.finalUrl } : null;
 }
 
-/** Loads a Tabelog page: plain fetch first (in case it works again), then Browser Run. */
-async function tabelogHtml(env: Env, url: string, cron = false): Promise<string | null> {
+/**
+ * Loads a Tabelog page: plain fetch first (in case it works again), then Browser Run. Throws
+ * BrowserBusy / BrowserSkipped when the page was not asked for; null = asked, but no page.
+ */
+async function tabelogHtml(env: Env, url: string): Promise<string | null> {
   const res = await fetch(url, {
     headers: { "user-agent": BROWSER_UA, "accept-language": "ja,en;q=0.8", accept: "text/html,application/xhtml+xml" },
     cf: { cacheTtl: 3600 },
   } as RequestInit);
   if (res.ok) return res.text();
   await res.body?.cancel();
-  const page = await browserContent(env, url, cron ? BROWSER_CRON_MS : BROWSER_DAILY_MS).catch((e) => {
+  const page = await browserContent(env, url).catch((e) => {
+    if (e instanceof BrowserBusy || e instanceof BrowserSkipped) throw e;
     console.warn("browser", e);
     return null;
   });
@@ -897,10 +810,13 @@ async function tabelogHtml(env: Env, url: string, cron = false): Promise<string 
 const TABELOG_TTL = 6 * 3600;
 
 // Cache keys are versioned: "tabelog2" entries carry the shop photo, older ones did not
-export async function fetchTabelog(env: Env, url: string, opts: { cron?: boolean } = {}): Promise<TabelogData | null> {
+export async function fetchTabelog(env: Env, url: string, opts: { full?: boolean } = {}): Promise<TabelogData | null> {
   const cached = await cacheGet<TabelogData & { lite?: boolean }>(`tabelog2:${url}`);
   if (cached && !cached.lite) return cached;
-  const html = await tabelogHtml(env, url, opts.cron);
+  const html = await tabelogHtml(env, url).catch((e) => {
+    if (cached && !opts.full) return null;
+    throw e;
+  });
   if (!html) return cached; // a search-result snapshot is better than nothing
   const t = parseTabelogHtml(html);
   // A captcha / error page parses to nothing: treat it as a failure, not as "no rating"
@@ -1012,7 +928,9 @@ export async function searchTabelog(env: Env, name: string): Promise<TabelogCand
 async function autoTabelog(env: Env, info: LinkInfo) {
   if (!info.name || !env.BROWSER) return;
   const list = await searchTabelog(env, info.name).catch((e) => {
-    console.warn("tabelog search", e);
+    if (e instanceof BrowserBusy) throw e;
+    if (e instanceof BrowserSkipped && e.reason === "spent") info.warnings.push(TABELOG_SPENT_SEARCH);
+    console.warn("tabelog search", String(e));
     return null;
   });
   if (!list) return;
@@ -1041,16 +959,70 @@ function setTabelogGenre(info: LinkInfo, genre: string | undefined) {
   info.genre_src = "tabelog";
 }
 
-async function resolveTabelog(env: Env, raw: string, info: LinkInfo) {
+/** What the caller read on the Tabelog page itself: the page then isn't loaded here. */
+export interface SuppliedTabelog {
+  rating: number | null;
+  count: number | null;
+  genre?: string;
+  image?: string;
+}
+
+/** Checks the `tabelog` object of add_place / update_place (and the same fields over REST). */
+export function readSupplied(v: unknown): SuppliedTabelog | undefined {
+  if (v === undefined || v === null) return undefined;
+  const o = v as Record<string, unknown>;
+  const bad = (m: string) => new HttpError(400, `tabelog 参数不对：${m}`);
+  if (typeof v !== "object" || Array.isArray(v)) throw bad("需要一个对象");
+  // Required, so that a forgotten rating isn't saved as "Tabelog has none"
+  if (o.rating !== null && !(typeof o.rating === "number" && o.rating >= 1 && o.rating <= 5)) {
+    throw bad("rating 要填 1–5 的数字，页面上没有评分就填 null");
+  }
+  const n = o.review_count ?? null;
+  if (n !== null && !(Number.isInteger(n) && (n as number) >= 0 && (n as number) < 1e6)) throw bad("review_count 要填整数");
+  const genre = typeof o.genre === "string" ? o.genre.trim().slice(0, 60) : "";
+  if (genre && !/[\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Han}]/u.test(genre)) throw bad("genre 要用页面上的日语原文（如 ラーメン、つけ麺），没有就不填");
+  const image = typeof o.image_url === "string" ? o.image_url : undefined;
+  if (image && !tabelogImage(image)) throw bad("image_url 必须是 tblg.k-img.com 上的店铺照片，没有就不填");
+  return {
+    rating: o.rating === null ? null : Math.round((o.rating as number) * 100) / 100,
+    count: n as number | null,
+    genre: genre || undefined,
+    image: tabelogImage(image),
+  };
+}
+
+function applySupplied(info: LinkInfo, url: string, t: SuppliedTabelog) {
+  info.tabelog_url = url;
+  info.tabelog_rating = t.rating;
+  info.tabelog_count = t.count;
+  info.tabelog_image = t.image ?? info.tabelog_image;
+  setTabelogGenre(info, t.genre);
+}
+
+export const TABELOG_SPENT = "今天的食べログ 抓取额度用完了，先保存，评分之后会自动补上";
+const TABELOG_SPENT_SEARCH = "今天的食べログ 抓取额度用完了，这次没有自动匹配食べログ 页面";
+
+async function resolveTabelog(env: Env, raw: string, info: LinkInfo, hint?: PlaceHint) {
   const url = normalizeTabelog(raw);
   if (!url) {
     info.warnings.push("看不懂这个食べログ链接，需要是店铺页面");
     return;
   }
   info.tabelog_url = url;
-  const t = await fetchTabelog(env, url);
+  let spent = false;
+  const t = await fetchTabelog(env, url, { full: info.lat === undefined }).catch((e) => {
+    if (!(e instanceof BrowserSkipped)) throw e;
+    spent = e.reason === "spent";
+    return null;
+  });
   if (!t || ((t as { lite?: boolean }).lite && info.lat === undefined)) {
-    info.warnings.push("食べログ页面抓取失败（可能被限流），稍后会自动重试");
+    info.warnings.push(spent ? TABELOG_SPENT : "食べログ页面抓取失败（可能被限流），稍后会自动重试");
+    // Name and position the caller gave are enough to look it up on Google meanwhile
+    if (info.lat === undefined && hint?.name && hint.lat !== undefined && hint.lng !== undefined) {
+      info.name ??= hint.name;
+      info.lat = hint.lat;
+      info.lng = hint.lng;
+    }
     return;
   }
   info.tabelog_rating = t.rating;
@@ -1083,11 +1055,13 @@ function applyListedTabelog(info: LinkInfo, p: ListedPlace) {
  * Resolve any combination of links into one merged LinkInfo. Google wins for location.
  * A shop already on the list is answered from there, unless `fresh`. ratings: false = a preview:
  * no Google rating unless we have it at hand (it costs an Enterprise call; adding fetches it).
+ * supplied: the Tabelog page's data, sent along with its link. Throws BrowserBusy when a token
+ * request needs a Tabelog page and it isn't the browser's turn (nothing is saved then).
  */
 export async function resolveLinks(
   env: Env,
   links: { google_url?: string | null; tabelog_url?: string | null; google_place_id?: string | null },
-  opts: { autoTabelog?: boolean; findGoogle?: boolean; hint?: PlaceHint; ratings?: boolean; fresh?: boolean } = {},
+  opts: { autoTabelog?: boolean; findGoogle?: boolean; hint?: PlaceHint; ratings?: boolean; fresh?: boolean; supplied?: SuppliedTabelog } = {},
 ) {
   const info: LinkInfo = { warnings: [] };
   const placeId = links.google_place_id?.trim() || undefined;
@@ -1100,6 +1074,7 @@ export async function resolveLinks(
     try {
       listed = await resolveGoogle(env, google, info, { placeId, hint: opts.hint, tier, fresh: opts.fresh });
     } catch (e) {
+      if (e instanceof BrowserBusy) throw e;
       console.warn(e);
       info.warnings.push(e instanceof GoogleBudgetError ? GOOGLE_SKIPPED : "Google 链接解析失败");
       // Out of budget but the place id is known (search pick / earlier preview): keep it, so
@@ -1114,8 +1089,9 @@ export async function resolveLinks(
     try {
       const url = opts.fresh ? null : normalizeTabelog(tabelog);
       const same = url ? (listed?.tabelog_url === url ? listed : await listedPlace(env, "tabelog_url", url)) : null;
+      const read = opts.supplied && normalizeTabelog(tabelog);
       // On the list: nothing to fetch (with a Google link too, only if its rating was ever read)
-      if (same && (!google || same.tabelog_rating !== null)) {
+      if (same && (!google || same.tabelog_rating !== null || read)) {
         applyListedTabelog(info, same);
         if (!google) {
           listed = same;
@@ -1123,8 +1099,17 @@ export async function resolveLinks(
           if (same.google_place_id) applyCandidate(info, fromListed(same));
           else Object.assign(info, { lat: same.lat, lng: same.lng, address: same.address ?? undefined, prefecture: same.prefecture ?? undefined, area: same.area ?? undefined });
         }
-      } else await resolveTabelog(env, tabelog, info);
+      } else if (read) {
+        // Name and position as the caller gave them (Google's, if there is a Google link too)
+        info.name ??= opts.hint?.name;
+        if (info.lat === undefined && opts.hint?.lat !== undefined && opts.hint.lng !== undefined) {
+          info.lat = opts.hint.lat;
+          info.lng = opts.hint.lng;
+        }
+      } else await resolveTabelog(env, tabelog, info, opts.hint);
+      if (read) applySupplied(info, read, opts.supplied!);
     } catch (e) {
+      if (e instanceof BrowserBusy) throw e;
       console.warn(e);
       info.warnings.push("食べログ链接解析失败");
     }
@@ -1139,7 +1124,8 @@ export async function resolveLinks(
   // (a bonus: if it fails, the Tabelog link is still saved)
   // On the list without a Google place: only a preview looks for one, adding it again changes nothing
   const wanted = !listed || tier === "pro";
-  if (!google && wanted && info.name && !info.google_place_id && googleKeys(env).length && opts.findGoogle !== false) {
+  // (a supplied page may come without a position: a name alone could be another branch)
+  if (!google && wanted && info.name && (!opts.supplied || info.lat !== undefined) && !info.google_place_id && googleKeys(env).length && opts.findGoogle !== false) {
     try {
       const near = info.lat !== undefined ? { lat: info.lat, lng: info.lng!, radius: 150 } : undefined;
       const cand = await matchPlace(env, info.name, near, tier, { fresh: opts.fresh });
@@ -1194,7 +1180,8 @@ export async function reresolveGoogle(
 /**
  * Re-fetch public ratings for an existing place. `google` / `tabelog` pick the sides (both by
  * default: the cron refreshes them on separate schedules). googleSkipped: Google was not asked
- * because of the daily budget; googleTried: it was (whatever the answer).
+ * because of the daily budget; googleTried: it was (whatever the answer). tabelogPage: what came
+ * of the Tabelog page ("skipped": not asked, no browser time left or not our turn).
  */
 export async function freshRatings(
   env: Env,
@@ -1221,6 +1208,7 @@ export async function freshRatings(
   let googleTried = false;
   /** Tabelog's genre, when its page was read (not a rating column: the caller decides) */
   let tabelogGenre: string | undefined;
+  const page: { state: "none" | "read" | "failed" | "skipped" } = { state: "none" };
   if (opts.google !== false) {
     try {
       if (!place.google_place_id && place.google_url) {
@@ -1246,10 +1234,14 @@ export async function freshRatings(
     }
   }
   if (place.tabelog_url && opts.tabelog !== false) {
-    const t = await fetchTabelog(env, place.tabelog_url, opts).catch((e) => {
-      console.warn("tabelog refresh", e);
+    page.state = "failed";
+    const t = await fetchTabelog(env, place.tabelog_url).catch((e) => {
+      if (e instanceof BrowserBusy) throw e;
+      if (e instanceof BrowserSkipped) page.state = "skipped";
+      console.warn("tabelog refresh", String(e));
       return null;
     });
+    if (t) page.state = "read";
     // Keep the last known rating when the page could not be parsed
     if (t && t.rating !== null) {
       out.tabelog_rating = t.rating;
@@ -1259,5 +1251,5 @@ export async function freshRatings(
     if (t?.image) out.tabelog_image = t.image;
     tabelogGenre = t?.genre;
   }
-  return { ratings: out, googleSkipped, googleTried, tabelogGenre };
+  return { ratings: out, googleSkipped, googleTried, tabelogGenre, tabelogPage: page.state };
 }

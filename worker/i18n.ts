@@ -74,6 +74,10 @@ const EXACT: Record<string, [string, string]> = {
   ],
   "Google 查询暂时被限流了，过几分钟再试": ["Google の検索が一時的に制限されています。数分後にもう一度お試しください", "Google lookups are rate-limited right now, try again in a few minutes"],
 
+  "今天留给 AI 助手和脚本的数据库额度用完了，北京时间 08:00 / 日本时间 09:00 重置（网页不受影响）": [
+    "AI アシスタントとスクリプト用の今日のデータベース枠を使い切りました。日本時間 9:00 にリセットされます（ウェブ版は使えます）",
+    "Today's database share for AI assistants and scripts is used up; it resets at 09:00 JST (the website keeps working)",
+  ],
   "全站今天的 API 额度用完了，明天再来": ["今日のサイト全体の API 枠を使い切りました。また明日どうぞ", "The site's API quota for today is used up, try again tomorrow"],
 
 
@@ -89,6 +93,19 @@ const EXACT: Record<string, [string, string]> = {
     "食べログのページを取得できませんでした（制限中かもしれません）。後で自動的に再試行します",
     "Couldn't load the Tabelog page (possibly rate-limited); it will be retried automatically",
   ],
+  "今天的食べログ 抓取额度用完了，先保存，评分之后会自动补上": [
+    "今日の食べログ取得枠を使い切りました。評価は後で自動的に追加されます",
+    "Today's Tabelog page loads are used up; the rating will be filled in automatically later",
+  ],
+  "今天的食べログ 抓取额度用完了，这次没有自动匹配食べログ 页面": [
+    "今日の食べログ取得枠を使い切ったため、食べログのページは探していません",
+    "Today's Tabelog page loads are used up, so no Tabelog page was looked for",
+  ],
+  "今天的食べログ 抓取额度用完了：请一起传店名和坐标（或 Google Maps 链接），评分之后会自动补上": [
+    "今日の食べログ取得枠を使い切りました。店名と位置（または Google マップのリンク）を付けてください。評価は後で自動的に追加されます",
+    "Today's Tabelog page loads are used up: add a name and location (or a Google Maps link), the rating will be filled in later",
+  ],
+  "tabelog 参数要和店铺页面的 tabelog_url 一起传": ["tabelog はお店のページの tabelog_url と一緒に渡してください", "Pass tabelog together with the tabelog_url of the restaurant page"],
   "Google 链接解析失败": ["Google のリンクを解析できませんでした", "Couldn't read the Google link"],
   "Google 查询暂时不可用（今天的额度用完或被限流），这次没拿到 Google 评分，之后会自动补上": [
     "Google の検索が一時的に使えません（今日の枠切れか制限中）。Google の評価は後で自動的に取得します",
@@ -162,6 +179,13 @@ const PATTERNS: [RegExp, (m: RegExpMatchArray) => [string, string]][] = [
     (m) => [
       `今日の Google 検索の上限（${m[1]} 回）に達しました。日本時間 17:00 ごろにリセットされます`,
       `Your Google lookups for today (${m[1]}) are used up; they reset around 17:00 Japan time`,
+    ],
+  ],
+  [
+    /^食べログ 抓取太频繁了，(\d+) 秒后再试/,
+    (m) => [
+      `食べログの取得が混み合っています。${m[1]} 秒後にもう一度お試しください（自分で読んだ評価を tabelog で渡すこともできます）`,
+      `Tabelog pages can only be loaded one at a time: try again in ${m[1]} seconds, or send the page's data yourself in tabelog`,
     ],
   ],
   [/^食べログ 上有 (\d+) 家同名店，选一个关联吧$/, (m) => [`食べログに同じ名前のお店が ${m[1]} 件あります。リンクするお店を選んでください`, `Tabelog has ${m[1]} places with this name: pick the right one`]],

@@ -36,6 +36,20 @@ import { actingAs, deleteAccount, listAccounts, listAdmins, saveAccount, setAdmi
 const SUPPORTED_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const VERDICT_ENUM = ["必吃", "可吃", "果腹", "拉完了"];
 
+/** add_place / update_place: the Tabelog page's data, read by the agent */
+const TABELOG_INPUT = {
+  type: "object",
+  description:
+    "What you read on the shop's Tabelog page (tabelog_url) yourself. The server then doesn't load the page: no waiting and no daily page limit, so prefer this when adding many places. Only values actually shown for this very shop, never estimates.",
+  properties: {
+    rating: { type: ["number", "null"], minimum: 1, maximum: 5, description: "Tabelog score, e.g. 3.58; null when the page shows none (-)" },
+    review_count: { type: ["integer", "null"], minimum: 0, description: "Number of reviews (口コミ)" },
+    genre: { type: "string", description: "Genres in Japanese exactly as on the page, joined with 、, e.g. ラーメン、つけ麺. Leave out if you only have a translation" },
+    image_url: { type: "string", description: "A photo of the shop from the page (https://tblg.k-img.com/restaurant/images/…)" },
+  },
+  required: ["rating"],
+};
+
 const TOOLS = [
   {
     name: "search_places",
@@ -127,7 +141,7 @@ const TOOLS = [
   {
     name: "lookup_link",
     description:
-      "Preview what a Google Maps or Tabelog link resolves to (name, address, coordinates, Tabelog rating) without saving. Also tells whether it is already on the list. The Google rating is only there when it is already known: add_place fetches it. add_place resolves links by itself, so there is no need to preview each one first. A Tabelog link is matched to its Google place, and a Google link to its Tabelog page; when a chain has several same-name Tabelog branches and none clearly fits, they come back as tabelog_candidates: pass the right tabelog_url to add_place.",
+      "Preview what a Google Maps or Tabelog link resolves to (name, address, coordinates, Tabelog rating) without saving. Also tells whether it is already on the list. The Google rating is only there when it is already known: add_place fetches it. add_place resolves links by itself, so there is no need to preview each one first. A Tabelog link is matched to its Google place, and a Google link to its Tabelog page; when a chain has several same-name Tabelog branches and none clearly fits, they come back as tabelog_candidates: pass the right tabelog_url to add_place. Loads Tabelog pages, one every 10 seconds: when refused, wait the seconds given.",
     inputSchema: { type: "object", properties: { url: { type: "string" } }, required: ["url"] },
     annotations: { readOnlyHint: true },
   },
@@ -146,6 +160,8 @@ const TOOLS = [
     name: "add_place",
     description:
       "Add a restaurant. Prefer giving google_maps_url and/or tabelog_url: name, location, genre and public ratings are filled in automatically, and one link is enough (the other site is looked up by name and location). Without links, name + lat + lng are required. Returns the existing place if it's already on the list (a tabelog_url it lacks is attached to it). The answer is the place as saved, so there is no need to check it with get_place. " +
+      "The server can load one Tabelog page every 10 seconds, for everyone together: when it isn't free the call is refused with the seconds to wait and nothing is saved; call again then. To avoid that, read the page yourself and pass tabelog_url with tabelog (plus name, lat and lng, or a Google link): this also fills in the rating of a place on the list that has that link but no rating. " +
+      "Once the day's page loads are used up places are saved without the Tabelog rating, which is filled in later. " +
       "For a place the user hasn't eaten at yet and wants to try, pass want: true (saves it to their 想吃 list, also when it was already on the map) and don't add a review.",
     inputSchema: {
       type: "object",
@@ -153,6 +169,7 @@ const TOOLS = [
         google_maps_url: { type: "string" },
         google_place_id: { type: "string", description: "From search_google_places, as an alternative to google_maps_url" },
         tabelog_url: { type: "string" },
+        tabelog: TABELOG_INPUT,
         name: { type: "string" },
         lat: { type: "number" },
         lng: { type: "number" },
@@ -185,7 +202,7 @@ const TOOLS = [
   {
     name: "update_place",
     description:
-      "Fix details of a place or attach a Google Maps / Tabelog link to it (ratings refresh automatically; a Tabelog link also brings Tabelog's genre unless the genre was set by hand). A genre given here is kept from then on. Only the person who added the place (see can_edit in search_places) and admins can do this.",
+      "Fix details of a place or attach a Google Maps / Tabelog link to it (ratings refresh automatically; a Tabelog link also brings Tabelog's genre unless the genre was set by hand). To set the Tabelog rating without the server loading the page, pass tabelog (tabelog_url can be left out when the place has it). A genre given here is kept from then on. Only the person who added the place (see can_edit in search_places) and admins can do this.",
     inputSchema: {
       type: "object",
       properties: {
@@ -194,6 +211,7 @@ const TOOLS = [
         google_maps_url: { type: "string" },
         google_place_id: { type: "string", description: "From search_google_places: the most reliable way to attach the Google place" },
         tabelog_url: { type: "string" },
+        tabelog: TABELOG_INPUT,
         address: { type: "string" },
         prefecture: { type: "string" },
         area: { type: "string" },
@@ -477,6 +495,7 @@ async function callTool(
         google_url: args.google_maps_url ?? args.google_url,
         google_place_id: args.google_place_id,
         tabelog_url: args.tabelog_url,
+        tabelog: args.tabelog,
         want: args.want === true,
       });
       return { created: res.created, warnings: res.warnings, place: await saved(res.id) };
@@ -502,6 +521,7 @@ async function callTool(
           google_url: args.google_maps_url ?? args.google_url,
           google_place_id: args.google_place_id,
           tabelog_url: args.tabelog_url,
+          tabelog: args.tabelog,
         },
         me.admin,
       );
@@ -569,13 +589,14 @@ async function handleMessage(c: Context<AppEnv>, msg: any) {
         result = {
           protocolVersion: SUPPORTED_VERSIONS.includes(requested) ? requested : SUPPORTED_VERSIONS[1],
           capabilities: { tools: { listChanged: false } },
-          serverInfo: { name: "gohan", title: "Go飯", version: "0.4.0" },
+          serverInfo: { name: "gohan", title: "Go飯", version: "0.5.0" },
           instructions:
             "Go飯 (Gohan) is a friends-only restaurant map for Japan. Verdicts are 必吃 (must eat) > 可吃 (fine) > 果腹 (fills you up) > 拉完了 (terrible). " +
             "To log a meal: search_places first to avoid duplicates, add_place with a Google Maps or Tabelog link, then add_review. " +
             "Posts can start as just photos (upload_photos → add_review with photo_ids) and get a verdict / comment later via update_review. " +
             "Places the user hasn't eaten at yet go on their 想吃 (want to eat) list: add_place with want: true, or set_want; search_places with wanted: true lists them. " +
             "Write tools answer with the place as saved, and search_places pages through whole lists: don't call get_place for each place, only to read its reviews. " +
+            "Adding many places: read the Tabelog pages yourself and pass their data in add_place's tabelog, since the server can only load one page every 10 seconds. " +
             "Calls are rate limited (free hosting): avoid polling, and call whoami to see today's usage.",
         };
         break;

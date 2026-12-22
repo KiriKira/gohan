@@ -36,13 +36,13 @@ import { requestLang, tr } from "./i18n";
 import { pageResponse } from "./og";
 import { backfillAlts } from "./alt";
 import { afterReviewSaved, feedCron, refreshPage, retirePage, siteOrigin, verifyPhotoSig } from "./feed";
-import { BROWSER_CRON_MS } from "./links";
+import { countingEnv, saveD1Usage } from "./d1";
 
 const app = new Hono<AppEnv>();
 
 app.onError((err, c) => {
   if (err instanceof HttpError) {
-    return c.json({ error: err.message }, err.status as 400, err.status === 429 ? { "retry-after": "60" } : undefined);
+    return c.json({ error: err.message }, err.status as 400, err.status === 429 ? { "retry-after": String(err.retryAfter ?? 60) } : undefined);
   }
   console.error(err);
   return c.json({ error: "服务器出错了" }, 500);
@@ -376,26 +376,35 @@ app.route("/api", api);
 app.all("/api/*", (c) => c.json({ error: "Not found" }, 404));
 
 export default {
-  fetch(req, env, ctx) {
+  async fetch(req, bindings, ctx) {
+    const env = countingEnv(bindings);
     // The app's own pages: link-preview crawlers get og:* tags filled in, browsers the static file
     const path = new URL(req.url).pathname;
-    if (path === "/" || path.startsWith("/p/")) return pageResponse(req, env);
-    // Entry point for the Google accounting (token API requests switch to "api" in the middleware)
-    return withSource(path === "/mcp" || path.startsWith("/mcp/") ? "mcp" : "web", () => app.fetch(req, env, ctx));
+    const respond = () => {
+      if (path === "/" || path.startsWith("/p/")) return pageResponse(req, env);
+      // Entry point for the Google accounting (token API requests switch to "api" in the middleware)
+      return withSource(path === "/mcp" || path.startsWith("/mcp/") ? "mcp" : "web", async () => app.fetch(req, env, ctx));
+    };
+    try {
+      return await respond();
+    } finally {
+      ctx.waitUntil(saveD1Usage(env));
+    }
   },
   // Hourly, in small batches: the free plan allows 50 external fetches and 10 ms CPU per run
-  async scheduled(_event, env, ctx) {
+  async scheduled(_event, bindings, ctx) {
+    const env = countingEnv(bindings);
     ctx.waitUntil(
       withSource("cron", () => Promise.all([
         // Browser Run allows one call every 10 s: ratings first, then WebP copies of agents' AVIF photos
         // …then the feed: Telegraph pages of photos that just got a copy, messages that didn't go out
         refreshStaleRatings(env, 4).then(async () => {
-          await feedCron(env, await backfillAlts(env, BROWSER_CRON_MS));
+          await feedCron(env, await backfillAlts(env));
         }),
         backfillAreas(env, 3),
         backfillGooglePlaceIds(env, 8),
         cleanup(env),
-      ])).catch((e) => console.error("cron", e)),
+      ])).catch((e) => console.error("cron", e)).then(() => saveD1Usage(env)),
     );
   },
 } satisfies ExportedHandler<Env>;

@@ -249,10 +249,21 @@ auth.get("/dev", async (c) => {
 
 auth.post("/logout", async (c) => {
   const token = getCookie(c, SESSION_COOKIE);
-  if (token) await c.env.DB.prepare("DELETE FROM sessions WHERE id = ?1").bind(await sha256(token)).run();
+  if (token) {
+    const id = await sha256(token);
+    sessions.delete(id);
+    await c.env.DB.prepare("DELETE FROM sessions WHERE id = ?1").bind(id).run();
+  }
   deleteCookie(c, SESSION_COOKIE, { path: "/" });
   return c.json({ ok: true });
 });
+
+/**
+ * Sessions of people with access, kept in the isolate for half a minute: opening a page is a burst
+ * of requests (the list, a place, every photo). Reads only, so a write always checks for real.
+ */
+const SESSION_CACHE_MS = 30_000;
+const sessions = new Map<string, { at: number; row: UserAccessRow }>();
 
 /** Resolves the current user (session cookie or `Bearer` personal access token) and their access. */
 export const loadUser: MiddlewareHandler<AppEnv> = async (c, next) => {
@@ -260,6 +271,7 @@ export const loadUser: MiddlewareHandler<AppEnv> = async (c, next) => {
   c.set("access", null);
   c.set("viaToken", false);
   let row: (UserAccessRow & { token_id?: string; token_used_at?: number | null }) | null = null;
+  let sessionId: string | null = null;
   const header = c.req.header("authorization");
   if (header?.toLowerCase().startsWith("bearer ")) {
     row = await c.env.DB.prepare(
@@ -277,15 +289,28 @@ export const loadUser: MiddlewareHandler<AppEnv> = async (c, next) => {
   } else {
     const token = getCookie(c, SESSION_COOKIE);
     if (token) {
-      row = await c.env.DB.prepare(
-        `SELECT ${USER_COLUMNS} FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = ?1 AND s.expires_at > ?2`,
-      )
-        .bind(await sha256(token), now())
-        .first();
+      const id = await sha256(token);
+      const known = c.req.method === "GET" ? sessions.get(id) : undefined;
+      if (known && Date.now() - known.at < SESSION_CACHE_MS) row = known.row;
+      else {
+        row = await c.env.DB.prepare(
+          `SELECT ${USER_COLUMNS} FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = ?1 AND s.expires_at > ?2`,
+        )
+          .bind(id, now())
+          .first();
+        sessions.delete(id);
+        sessionId = id;
+      }
     }
   }
   if (row) {
-    c.set("access", await evaluateAccess(c.env, row));
+    const access = await evaluateAccess(c.env, row);
+    // Not the people waiting for approval: they should notice at once
+    if (sessionId && access.status === "ok") {
+      if (sessions.size > 500) sessions.clear();
+      sessions.set(sessionId, { at: Date.now(), row });
+    }
+    c.set("access", access);
     c.set("user", { id: row.id, name: row.name, username: row.username, avatar_url: row.avatar_url });
   }
   await next();
