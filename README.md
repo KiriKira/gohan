@@ -190,7 +190,7 @@ claude mcp add --transport http gohan https://<你的域名>/mcp --header "Autho
 | --- | --- |
 | `search_places` / `get_place` | 搜店（结果带链接、坐标和评分，`can_edit` 表示你能不能改这家店；清单长时用 `offset` / `next_offset` 翻页）、看一家店大家的点评（`mine: true` 是你自己的帖子）。写操作返回保存后的店铺摘要，不带点评 |
 | `lookup_link` / `search_google_places` | 预览 Google / 食べログ 链接（不查 Google 评分），或在 Google 上搜店 |
-| `add_place` / `update_place` | 加店（`want: true` 同时加到想吃）；修改店铺信息（只限添加者和管理员）。带 `tabelog_url` 时可以用 `tabelog`（`rating`、`review_count`、`genre`、`image_url`）把页面上的数据一起传，服务器就不再抓取，批量加店建议这样；不传就由服务器抓，每 10 秒一家，没轮到会返回要等的秒数 |
+| `add_place` / `update_place` | 加店（`want: true` 同时加到想吃）；修改店铺信息（只限添加者和管理员）。带 `tabelog_url` 时可以用 `tabelog`（`rating`、`review_count`、`genre`、`image_url`）把页面上的数据一起传，服务器就不再抓取，批量加店建议这样；不传就由服务器抓，每 10 秒一家，没轮到会返回要等的秒数。令牌请求传来的 Google 店铺会和店名、坐标核对：离得太远（店名对得上 1 公里，对不上 300 米）或不是餐饮店时，加店会改按店名和位置查找，修改会拒绝；店名对不上、没传食べログ 类型时在 `warnings` 里提醒 |
 | `set_want` | 把店加到 / 移出自己的想吃清单；`search_places` 带 `wanted: true` 列出想吃清单 |
 | `upload_photos` | 拿一个 30 分钟有效的一次性上传链接，agent 用 `curl -F file=@a.jpg <链接>` 直接传本地图片，返回 `photo_ids` |
 | `add_review` | 发帖：评价、文字、照片都可选（至少一样），所以可以先只放图 |

@@ -30,6 +30,8 @@ export interface LinkInfo {
   google_place_id?: string;
   google_rating?: number | null;
   google_count?: number | null;
+  /** The Google link given is another place (see wrongGoogle): don't save it */
+  google_rejected?: boolean;
   tabelog_url?: string;
   tabelog_rating?: number | null;
   tabelog_count?: number | null;
@@ -216,7 +218,7 @@ export function parseGoogleUrl(url: string) {
  * order (bySlot), moving on when one is used up or refused: see matchPlace() and placeById().
  */
 type Tier = "pro" | "enterprise";
-const PRO_FIELDS = ["id", "displayName", "formattedAddress", "location", "googleMapsUri", "primaryTypeDisplayName", "addressComponents"];
+const PRO_FIELDS = ["id", "displayName", "formattedAddress", "location", "googleMapsUri", "primaryTypeDisplayName", "types", "addressComponents"];
 const FIELDS: Record<Tier | "ids", string[]> = {
   ids: ["id"],
   pro: PRO_FIELDS,
@@ -235,6 +237,7 @@ interface GPlace {
   userRatingCount?: number;
   googleMapsUri?: string;
   primaryTypeDisplayName?: { text: string };
+  types?: string[];
   addressComponents?: { longText?: string; types?: string[] }[];
 }
 
@@ -245,6 +248,8 @@ export interface PlaceCandidate {
   prefecture?: string;
   area?: string;
   genre?: string;
+  /** Whether Google files it as a place to eat; "unclear": it only says "establishment" or so */
+  kind?: PlaceKind;
   lat?: number;
   lng?: number;
   google_url?: string;
@@ -253,6 +258,19 @@ export interface PlaceCandidate {
   /** undefined: not asked for (a "pro" lookup); null: Google has none */
   google_rating?: number | null;
   google_count?: number | null;
+}
+
+type PlaceKind = "food" | "other" | "unclear";
+
+const FOOD_TYPE =
+  /restaurant|food|cafe|cafeteria|coffee|(^|_)bar(_|$)|(^|_)pub(_|$)|gastropub|bakery|bistro|buffet|diner|steak_house|izakaya|meal_|brewery|brewpub|winery|night_club|^(tea|butcher|sandwich|bagel|donut|cake|candy|chocolate|dessert|ice_cream|juice|pastry|acai)_|^(confectionery|deli|liquor_store|supermarket|grocery_store|market)$/;
+const VAGUE_TYPE = /^(establishment|point_of_interest|premise|subpremise|street_address|geocode|store|service)$/;
+
+/** From the place's types; undefined when we don't have them. */
+function placeKind(types: string[] | undefined): PlaceKind | undefined {
+  if (!types) return undefined;
+  if (types.some((t) => FOOD_TYPE.test(t))) return "food";
+  return types.some((t) => !VAGUE_TYPE.test(t)) ? "other" : "unclear";
 }
 
 /**
@@ -276,6 +294,7 @@ function fromGPlace(p: GPlace, tier: Tier): PlaceCandidate {
     prefecture: comp("administrative_area_level_1") ?? parsed.prefecture,
     area: parsed.city ?? normalizeCity(comp("locality")),
     genre: p.primaryTypeDisplayName?.text,
+    kind: placeKind(p.types),
     lat: p.location?.latitude,
     lng: p.location?.longitude,
     google_url: googlePlaceUrl(p.displayName?.text, p.id),
@@ -590,7 +609,7 @@ async function resolveGoogle(
   raw: string,
   info: LinkInfo,
   opts: { placeId?: string; hint?: PlaceHint; tier?: Tier; fresh?: boolean } = {},
-): Promise<ListedPlace | undefined> {
+): Promise<Found | undefined> {
   const { placeId: knownPlaceId, hint = {}, tier = "enterprise", fresh } = opts;
   const expanded = knownPlaceId ? raw : await expandRedirects(raw.trim(), env);
   const parsed = parseGoogleUrl(expanded);
@@ -642,7 +661,7 @@ async function resolveGoogle(
   if (!info.name || info.name === parsed.name) info.name = cand.name || info.name;
   applyCandidate(info, cand);
   if (tier === "enterprise" && cand.google_rating === undefined) info.warnings.push(GOOGLE_SKIPPED);
-  return cand.listed;
+  return cand;
 }
 
 export function applyCandidate(info: LinkInfo, cand: PlaceCandidate) {
@@ -654,9 +673,11 @@ export function applyCandidate(info: LinkInfo, cand: PlaceCandidate) {
   info.address ??= cand.address;
   info.prefecture ??= cand.prefecture;
   info.area ??= cand.area;
-  info.google_genre = cand.genre;
-  if (!info.genre && cand.genre) {
-    info.genre = cand.genre;
+  // 駅, 製造元, 建造物 … say nothing about the food
+  const genre = !cand.kind || cand.kind === "food" ? cand.genre : undefined;
+  info.google_genre = genre;
+  if (!info.genre && genre) {
+    info.genre = genre;
     info.genre_src = "google";
   }
   if (cand.lat !== undefined && cand.lng !== undefined) {
@@ -1051,19 +1072,73 @@ function applyListedTabelog(info: LinkInfo, p: ListedPlace) {
   if (p.genre_src === "tabelog") setTabelogGenre(info, p.genre ?? undefined);
 }
 
+// ---------- is the Google place really this shop? ----------
+
+/** What nearly every shop has in its name, so that it doesn't make two names look alike */
+const COMMON_WORDS =
+  /ラーメン|らーめん|らあめん|らぁめん|らぁ麺|拉麺|ramen|noodles?|中華そば|支那そば|つけ麺|つけめん|まぜそば|油そば|専門店|食堂|麺屋|麺処|麺や|麺家|居酒屋|焼肉|焼鳥|寿司|カフェ|cafe|レストラン|restaurant|総本店|本店|支店/g;
+
+/** The same shop by name, allowing for branch names, readings and descriptions added on either side. */
+export function namesAlike(a: string, b: string): boolean {
+  const norm = (s: string) =>
+    normName(s)
+      .replace(/[~〜∼*|｜:：;；"”#]/g, "")
+      .replace(/[髙﨑濵邉邊]/g, (c) => ({ 髙: "高", 﨑: "崎", 濵: "浜", 邉: "辺", 邊: "辺" })[c]!);
+  const core = (s: string) => {
+    const c = norm(s).replace(COMMON_WORDS, "");
+    // らーめん = ラーメン
+    return (c.length >= 2 ? c : norm(s)).replace(/[ァ-ヶ]/g, (k) => String.fromCharCode(k.charCodeAt(0) - 0x60));
+  };
+  const [x, y] = [core(a), core(b)];
+  if (!x || !y || x.includes(y) || y.includes(x)) return true;
+  // One in Latin letters, the other in Japanese: can't tell
+  const latin = (s: string) => /^[\x20-\x7e]+$/.test(s);
+  if (latin(x) !== latin(y)) return true;
+  const grams = (s: string) => new Set(Array.from({ length: s.length - 1 }, (_, i) => s.slice(i, i + 2)));
+  const [p, q] = [grams(x), grams(y)];
+  const common = [...p].filter((g) => q.has(g)).length;
+  return (2 * common) / (p.size + q.size) >= 0.5;
+}
+
+/** How far Google's position may be from the caller's (m): big stations, airports and malls are wide */
+const SAME_NAME_M = 1000;
+const OTHER_NAME_M = 300;
+
+/**
+ * Agents pass Google places they picked themselves, and pick wrong ones: a station, another
+ * branch, a shop of the same name in another prefecture. Compares what Google says with the name
+ * and position the caller gave. Returns why it can't be this shop, or a doubt worth mentioning.
+ */
+function wrongGoogle(cand: PlaceCandidate, hint: PlaceHint | undefined): { wrong?: string; doubt?: string } {
+  const alike = !hint?.name || !cand.name || namesAlike(hint.name, cand.name);
+  if (hint?.lat !== undefined && hint.lng !== undefined && cand.lat !== undefined) {
+    const d = distanceM({ lat: hint.lat, lng: hint.lng }, cand);
+    if (d > (alike ? SAME_NAME_M : OTHER_NAME_M)) {
+      return { wrong: `传来的 Google 店铺「${cand.name}」离给的坐标 ${d < 1000 ? `${Math.round(d)} 米` : `${(d / 1000).toFixed(1)} 公里`}` };
+    }
+  }
+  if (cand.kind === "other" && hint?.name && !alike) return { wrong: `传来的 Google 店铺「${cand.name}」不是餐饮店` };
+  if (!alike) return { doubt: `Google 上叫「${cand.name}」，和「${hint!.name}」对不上，请确认是不是同一家` };
+  return {};
+}
+
 /**
  * Resolve any combination of links into one merged LinkInfo. Google wins for location.
  * A shop already on the list is answered from there, unless `fresh`. ratings: false = a preview:
  * no Google rating unless we have it at hand (it costs an Enterprise call; adding fetches it).
  * supplied: the Tabelog page's data, sent along with its link. Throws BrowserBusy when a token
  * request needs a Tabelog page and it isn't the browser's turn (nothing is saved then).
+ * A Google place sent by a token request is checked against the hint: a wrong one is dropped and
+ * the shop looked up by name and position instead, or refused with strictGoogle.
  */
 export async function resolveLinks(
   env: Env,
   links: { google_url?: string | null; tabelog_url?: string | null; google_place_id?: string | null },
-  opts: { autoTabelog?: boolean; findGoogle?: boolean; hint?: PlaceHint; ratings?: boolean; fresh?: boolean; supplied?: SuppliedTabelog } = {},
+  opts: { autoTabelog?: boolean; findGoogle?: boolean; hint?: PlaceHint; ratings?: boolean; fresh?: boolean; supplied?: SuppliedTabelog; strictGoogle?: boolean } = {},
 ) {
-  const info: LinkInfo = { warnings: [] };
+  let info: LinkInfo = { warnings: [] };
+  const src = currentSource();
+  const token = src === "mcp" || src === "api";
   const placeId = links.google_place_id?.trim() || undefined;
   const google =
     extractUrl(links.google_url) || (placeId ? `https://www.google.com/maps/place/?q=place_id:${placeId}` : undefined);
@@ -1071,8 +1146,9 @@ export async function resolveLinks(
   const tier: Tier = opts.ratings === false ? "pro" : "enterprise";
   let listed: ListedPlace | null | undefined;
   if (google) {
+    let found: Found | undefined;
     try {
-      listed = await resolveGoogle(env, google, info, { placeId, hint: opts.hint, tier, fresh: opts.fresh });
+      found = await resolveGoogle(env, google, info, { placeId, hint: opts.hint, tier, fresh: opts.fresh });
     } catch (e) {
       if (e instanceof BrowserBusy) throw e;
       console.warn(e);
@@ -1084,6 +1160,16 @@ export async function resolveLinks(
         info.google_url = googlePlaceUrl(info.name ?? opts.hint?.name, placeId);
       }
     }
+    const { wrong, doubt } = found && token ? wrongGoogle(found, opts.hint) : {};
+    if (wrong && opts.strictGoogle) throw new HttpError(400, `${wrong}，没有修改。店名或坐标本来就不对的话，请一起传正确的 name、lat、lng`);
+    if (wrong && !opts.hint?.name && !tabelog) throw new HttpError(400, `${wrong}，没有保存。请检查链接和坐标，并带上店名`);
+    if (wrong) {
+      // As if no Google link had been given
+      info = { warnings: [`${wrong}，没有采用，改按店名和位置查找`], google_rejected: true };
+      found = undefined;
+    }
+    if (doubt) info.warnings.push(doubt);
+    listed = found?.listed;
   }
   if (tabelog) {
     try {
@@ -1125,11 +1211,15 @@ export async function resolveLinks(
   // On the list without a Google place: only a preview looks for one, adding it again changes nothing
   const wanted = !listed || tier === "pro";
   // (a supplied page may come without a position: a name alone could be another branch)
-  if (!google && wanted && info.name && (!opts.supplied || info.lat !== undefined) && !info.google_place_id && googleKeys(env).length && opts.findGoogle !== false) {
+  if ((!google || info.google_rejected) && wanted && info.name && (!opts.supplied || info.lat !== undefined) && !info.google_place_id && googleKeys(env).length && opts.findGoogle !== false) {
     try {
       const near = info.lat !== undefined ? { lat: info.lat, lng: info.lng!, radius: 150 } : undefined;
       const cand = await matchPlace(env, info.name, near, tier, { fresh: opts.fresh });
-      if (cand && (!near || distanceM(near, cand) < 300)) applyCandidate(info, cand);
+      const { wrong, doubt } = cand ? wrongGoogle(cand, { ...near, name: info.name }) : {};
+      if (cand && !wrong && (!near || distanceM(near, cand) < 300)) {
+        applyCandidate(info, cand);
+        if (doubt && token) info.warnings.push(doubt);
+      }
     } catch (e) {
       console.warn("google match", e);
     }

@@ -188,6 +188,33 @@ const PATTERNS: [RegExp, (m: RegExpMatchArray) => [string, string]][] = [
       `Tabelog pages can only be loaded one at a time: try again in ${m[1]} seconds, or send the page's data yourself in tabelog`,
     ],
   ],
+  [
+    /^传来的 Google 店铺「(.*)」(?:离给的坐标 ([\d.]+) (米|公里)|不是餐饮店)，(没有采用|没有修改|没有保存)/,
+    (m) => {
+      const [ja, en] = {
+        没有采用: ["使わずに店名と位置で探しました", "so it wasn't used; the place was looked up by name and position instead"],
+        没有修改: ["変更しませんでした。店名や位置のほうが間違っている場合は、正しい name・lat・lng も渡してください", "so nothing was changed. If the saved name or position is wrong, pass the right name, lat and lng too"],
+        没有保存: ["保存しませんでした。リンクと位置を確認し、店名も渡してください", "so nothing was saved. Check the link and position, and add the name"],
+      }[m[4]]!;
+      const km = m[3] === "米" ? "m" : "km";
+      return m[2]
+        ? [`Google の「${m[1]}」は指定の位置から ${m[2]} ${km} 離れているため、${ja}`, `The Google place "${m[1]}" is ${m[2]} ${km} from the given position, ${en}`]
+        : [`Google の「${m[1]}」は飲食店ではないため、${ja}`, `The Google place "${m[1]}" isn't a place to eat, ${en}`];
+    },
+  ],
+  [
+    /^Google 上叫「(.*)」，和「(.*)」对不上/,
+    (m) => [`Google では「${m[1]}」という名前で、「${m[2]}」と一致しません。同じお店か確認してください`, `Google calls it "${m[1]}", which doesn't match "${m[2]}": check that it's the same place`],
+  ],
+  [
+    /^没有传食べログ 的类型（tabelog\.genre），(?:暂时用了 Google 的「(.*)」|现在是空的)/,
+    (m) => [
+      `食べログのジャンル（tabelog.genre）がありません（${m[1] ? `仮に Google の「${m[1]}」を使用` : "現在は空欄"}）。update_place でページの日本語ジャンルを追加してください`,
+      `No Tabelog genre (tabelog.genre) was given (${m[1] ? `Google's "${m[1]}" is used for now` : "it's empty now"}): add the page's Japanese genre with update_place`,
+    ],
+  ],
+  [/^坐标 (lat|lng) 不对/, (m) => [`${m[1]} が正しくありません。数値で指定してください`, `${m[1]} isn't valid: it has to be a number`]],
+  [/^坐标缺少 (lat|lng)/, (m) => [`${m[1]} がありません。lat と lng は一緒に指定してください`, `${m[1]} is missing: pass lat and lng together`]],
   [/^食べログ 上有 (\d+) 家同名店，选一个关联吧$/, (m) => [`食べログに同じ名前のお店が ${m[1]} 件あります。リンクするお店を選んでください`, `Tabelog has ${m[1]} places with this name: pick the right one`]],
   [/^图片下载失败：(.*)$/, (m) => [`画像のダウンロードに失敗しました：${m[1]}`, `Image download failed: ${m[1]}`]],
   [/^一条点评最多 (\d+) 张照片$/, (m) => [`1 件のレビューに付けられる写真は ${m[1]} 枚までです`, `A review can have at most ${m[1]} photos`]],

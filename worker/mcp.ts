@@ -44,7 +44,7 @@ const TABELOG_INPUT = {
   properties: {
     rating: { type: ["number", "null"], minimum: 1, maximum: 5, description: "Tabelog score, e.g. 3.58; null when the page shows none (-)" },
     review_count: { type: ["integer", "null"], minimum: 0, description: "Number of reviews (口コミ)" },
-    genre: { type: "string", description: "Genres in Japanese exactly as on the page, joined with 、, e.g. ラーメン、つけ麺. Leave out if you only have a translation" },
+    genre: { type: "string", description: "Genres in Japanese exactly as on the page, joined with 、, e.g. ラーメン、つけ麺. Always pass it when the page shows it (Google's type is only a stopgap); leave it out only if you have nothing but a translation" },
     image_url: { type: "string", description: "A photo of the shop from the page (https://tblg.k-img.com/restaurant/images/…)" },
   },
   required: ["rating"],
@@ -162,12 +162,13 @@ const TOOLS = [
       "Add a restaurant. Prefer giving google_maps_url and/or tabelog_url: name, location, genre and public ratings are filled in automatically, and one link is enough (the other site is looked up by name and location). Without links, name + lat + lng are required. Returns the existing place if it's already on the list (a tabelog_url it lacks is attached to it). The answer is the place as saved, so there is no need to check it with get_place. " +
       "The server can load one Tabelog page every 10 seconds, for everyone together: when it isn't free the call is refused with the seconds to wait and nothing is saved; call again then. To avoid that, read the page yourself and pass tabelog_url with tabelog (plus name, lat and lng, or a Google link): this also fills in the rating of a place on the list that has that link but no rating. " +
       "Once the day's page loads are used up places are saved without the Tabelog rating, which is filled in later. " +
+      "Read the warnings in the answer: a Google place that is too far from lat / lng or isn't a place to eat is dropped, one with another name and a missing Tabelog genre are pointed out; correct those with update_place. " +
       "For a place the user hasn't eaten at yet and wants to try, pass want: true (saves it to their 想吃 list, also when it was already on the map) and don't add a review.",
     inputSchema: {
       type: "object",
       properties: {
         google_maps_url: { type: "string" },
-        google_place_id: { type: "string", description: "From search_google_places, as an alternative to google_maps_url" },
+        google_place_id: { type: "string", description: "From search_google_places, as an alternative to google_maps_url. Only when you are sure it is this very shop and branch; otherwise leave it out, and the server looks it up by name and position" },
         tabelog_url: { type: "string" },
         tabelog: TABELOG_INPUT,
         name: { type: "string" },
@@ -202,7 +203,7 @@ const TOOLS = [
   {
     name: "update_place",
     description:
-      "Fix details of a place or attach a Google Maps / Tabelog link to it (ratings refresh automatically; a Tabelog link also brings Tabelog's genre unless the genre was set by hand). To set the Tabelog rating without the server loading the page, pass tabelog (tabelog_url can be left out when the place has it). A genre given here is kept from then on. Only the person who added the place (see can_edit in search_places) and admins can do this.",
+      "Fix details of a place or attach a Google Maps / Tabelog link to it (ratings refresh automatically; a Tabelog link also brings Tabelog's genre unless the genre was set by hand). To set the Tabelog rating without the server loading the page, pass tabelog (tabelog_url can be left out when the place has it). A genre given here is kept from then on. A Google place that is too far away or isn't a place to eat is refused (if the saved name or position is what's wrong, pass the right name, lat and lng along); google_maps_url: \"\" removes the Google place. Only the person who added the place (see can_edit in search_places) and admins can do this.",
     inputSchema: {
       type: "object",
       properties: {
@@ -506,7 +507,7 @@ async function callTool(
       return saved(placeId);
     }
     case "update_place": {
-      await updatePlace(
+      const warnings = await updatePlace(
         env,
         user,
         String(args.place_id),
@@ -526,7 +527,8 @@ async function callTool(
         me.admin,
       );
       later(refreshPage(env, site, String(args.place_id)));
-      return saved(String(args.place_id));
+      const place = await saved(String(args.place_id));
+      return warnings.length ? { warnings, ...place } : place;
     }
     case "upload_photos": {
       const t = await createUploadTicket(env, user, Number(args.count) || 1);
