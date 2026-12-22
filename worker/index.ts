@@ -217,16 +217,16 @@ api.post("/places", requireUser, async (c) => {
   const body = await c.req.json();
   // Admins can add it as a virtual account: it then goes on that account's list, not the friends'
   const actor = await actingAs(c.env, c.get("user")!, !!c.get("access")?.admin, body.as);
-  const res = await createPlace(c.env, actor, body);
-  return c.json(res, res.created ? 201 : 200);
+  const { id, created, warnings } = await createPlace(c.env, actor, body);
+  return c.json({ place: await getPlace(c.env, id), created, warnings }, created ? 201 : 200);
 });
 
 const origin = (c: { env: Env; req: { url: string } }) => siteOrigin(c.env, new URL(c.req.url).origin);
 
 api.patch("/places/:id", requireUser, async (c) => {
-  const place = await updatePlace(c.env, c.get("user")!, c.req.param("id"), await c.req.json(), !!c.get("access")?.admin);
+  await updatePlace(c.env, c.get("user")!, c.req.param("id"), await c.req.json(), !!c.get("access")?.admin);
   c.executionCtx.waitUntil(refreshPage(c.env, origin(c), c.req.param("id")));
-  return c.json(place);
+  return c.json(await getPlace(c.env, c.req.param("id")));
 });
 
 api.delete("/places/:id", requireUser, async (c) => {
