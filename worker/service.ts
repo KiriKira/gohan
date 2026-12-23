@@ -329,6 +329,7 @@ async function readPlace(env: Env, id: string) {
 export interface PlaceInput {
   name?: string;
   prefecture?: string;
+  /** Numbers, or numbers as text (see readPosition) */
   lat?: number;
   lng?: number;
   address?: string;
@@ -399,6 +400,23 @@ function clean(s: unknown, max = 300): string | undefined {
   return t ? t.slice(0, max) : undefined;
 }
 
+/** lat / lng as given: null and "" count as left out, "35.66" as a number, anything else is an error. */
+function readPosition(input: PlaceInput): { lat?: number; lng?: number } {
+  const read = (k: "lat" | "lng", max: number) => {
+    const v: unknown = input[k];
+    if (v === undefined || v === null || (typeof v === "string" && !v.trim())) return undefined;
+    const n = typeof v === "string" ? Number(v) : v;
+    if (typeof n !== "number" || !Number.isFinite(n) || Math.abs(n) > max) throw new HttpError(400, `坐标 ${k} 不对，要填数字（如 ${k === "lat" ? "35.6812" : "139.7671"}）`);
+    return n;
+  };
+  const lat = read("lat", 90);
+  const lng = read("lng", 180);
+  if ((lat === undefined) !== (lng === undefined)) throw new HttpError(400, `坐标缺少 ${lat === undefined ? "lat" : "lng"}，lat 和 lng 要一起传`);
+  return { lat, lng };
+}
+
+const noGenre = (now: string | null) => `没有传食べログ 的类型（tabelog.genre），${now ? `暂时用了 Google 的「${now}」` : "现在是空的"}，请用 update_place 补上页面上的日语类型`;
+
 async function findDuplicate(env: Env, info: { google_place_id?: string; tabelog_url?: string; name?: string; lat?: number; lng?: number }) {
   if (info.google_place_id) {
     const p = await env.DB.prepare("SELECT id FROM places WHERE google_place_id = ?1").bind(info.google_place_id).first<{ id: string }>();
@@ -424,6 +442,7 @@ export async function createPlace(env: Env, user: User, input: PlaceInput) {
   const tabelog_url = extractUrl(clean(input.tabelog_url, 2000));
   const google_place_id = clean(input.google_place_id, 300);
   checkLinks(google_url, tabelog_url);
+  input = { ...input, ...readPosition(input) };
   const supplied = readSupplied(input.tabelog);
   if (supplied && (!tabelog_url || !normalizeTabelog(tabelog_url))) throw new HttpError(400, "tabelog 参数要和店铺页面的 tabelog_url 一起传");
   const info: LinkInfo =
@@ -436,8 +455,8 @@ export async function createPlace(env: Env, user: User, input: PlaceInput) {
 
   // Explicit user input wins over scraped values (except coordinates from Google which are precise)
   const name = clean(input.name, 120) ?? info.name;
-  const lat = typeof input.lat === "number" ? input.lat : info.lat;
-  const lng = typeof input.lng === "number" ? input.lng : info.lng;
+  const lat = input.lat ?? info.lat;
+  const lng = input.lng ?? info.lng;
   if ((!name || lat === undefined) && info.warnings.includes(TABELOG_SPENT)) {
     throw new HttpError(400, "今天的食べログ 抓取额度用完了：请一起传店名和坐标（或 Google Maps 链接），评分之后会自动补上");
   }
@@ -470,6 +489,7 @@ export async function createPlace(env: Env, user: User, input: PlaceInput) {
   const id = newId(10);
   const hasRatings = info.google_rating !== undefined || info.tabelog_rating !== undefined;
   const genre = pickGenre(clean(input.genre, 60), info);
+  if (supplied && !supplied.genre && (!genre.genre || genre.src === "google")) info.warnings.push(noGenre(genre.genre));
   await env.DB.prepare(
     `INSERT INTO places (id, name, address, area, genre, lat, lng, google_url, google_place_id, google_rating, google_count,
        tabelog_url, tabelog_rating, tabelog_count, ratings_updated_at, created_by, prefecture, tabelog_image, google_rated_at, genre_src)
@@ -483,7 +503,7 @@ export async function createPlace(env: Env, user: User, input: PlaceInput) {
       genre.genre,
       lat,
       lng,
-      info.google_url ?? google_url ?? null,
+      info.google_url ?? (info.google_rejected ? null : google_url) ?? null,
       info.google_place_id ?? null,
       info.google_rating ?? null,
       info.google_count ?? null,
@@ -562,10 +582,13 @@ export function canEditPlace(place: { created_by: number | null }, user: User, a
 }
 
 /** Only the person who added the place and admins can change it. */
-export async function updatePlace(env: Env, user: User, id: string, input: PlaceInput, admin = false) {
+/** Returns warnings about what was given (wrong or missing data the caller should look at). */
+export async function updatePlace(env: Env, user: User, id: string, input: PlaceInput, admin = false): Promise<string[]> {
   const cur = await env.DB.prepare("SELECT * FROM places WHERE id = ?1").bind(id).first<PlaceRow>();
   if (!cur) throw new HttpError(404, "店铺不存在");
   if (!canEditPlace(cur, user, admin)) throw new HttpError(403, "只有添加这家店的人和管理员可以修改店铺信息");
+  input = { ...input, ...readPosition(input) };
+  const warnings: string[] = [];
   const sets: string[] = [];
   const binds: unknown[] = [];
   const set = (col: string, v: unknown) => {
@@ -590,7 +613,7 @@ export async function updatePlace(env: Env, user: User, id: string, input: Place
     if (parsed.prefecture) set("prefecture", parsed.prefecture);
     if (parsed.city && input.area === undefined) set("area", parsed.city);
   }
-  if (typeof input.lat === "number" && typeof input.lng === "number") {
+  if (input.lat !== undefined && input.lng !== undefined) {
     set("lat", input.lat);
     set("lng", input.lng);
   }
@@ -623,9 +646,11 @@ export async function updatePlace(env: Env, user: User, id: string, input: Place
         findGoogle: !cur.google_place_id,
         fresh: true,
         supplied: tChanged ? supplied : undefined,
+        strictGoogle: true,
         hint: { name: clean(input.name, 120) ?? cur.name, lat: input.lat ?? cur.lat, lng: input.lng ?? cur.lng },
       },
     );
+    warnings.push(...info.warnings);
     if (gChanged && (g !== null || newPid)) {
       // newPid with no link given: resolveLinks built one from the id, and the API gives googleMapsUri
       set("google_url", info.google_url ?? g ?? null);
@@ -670,6 +695,7 @@ export async function updatePlace(env: Env, user: User, id: string, input: Place
     }
     set("ratings_updated_at", now());
   }
+  if (supplied && !supplied.genre && !genreEdited && (!cur.genre || cur.genre_src === "google")) warnings.push(noGenre(cur.genre));
   if (sets.length) {
     set("updated_at", now());
     binds.push(id);
@@ -681,6 +707,7 @@ export async function updatePlace(env: Env, user: User, id: string, input: Place
     }
     await touch(env, id);
   }
+  return warnings;
 }
 
 /** 想吃: save a place you haven't eaten at yet, or take it off your list. */
